@@ -37,6 +37,8 @@ class Config:
     boot: bool
     remote: bool
     check_seconds: float = 300.0
+    # How long a deploy container may run before Yard stops it; 0 waits forever.
+    deploy_seconds: float = 1800.0
     prune_days: int = 7
     journal_dir: Path = Path("/var/log/journal")
     journalctl_bin: str = "journalctl"
@@ -99,6 +101,7 @@ class Config:
             boot=boot,
             remote=remote,
             check_seconds=float(os.environ.get("YARD_CHECK_SECONDS", "300")),
+            deploy_seconds=float(os.environ.get("YARD_DEPLOY_SECONDS", "1800")),
             prune_days=int(os.environ.get("YARD_PRUNE_DAYS", "7")),
             journal_dir=Path(os.environ.get("YARD_JOURNAL_DIR", "/var/log/journal")),
             journalctl_bin=os.environ.get("YARD_JOURNALCTL_BIN", "journalctl"),

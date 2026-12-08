@@ -2,6 +2,8 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
+import pytest
+
 from app.server.podman import (
     Podman,
     parse_health,
@@ -156,3 +158,34 @@ async def test_stream_calls_on_line_in_order(tmp_path: Path):
     script.write_text("import sys\nprint('one', flush=True)\nprint('two', file=sys.stderr, flush=True)\nsys.exit(3)\n")
     code, text = await Podman(sys.executable).stream(str(script), on_line=lines.append)
     assert code == 3 and lines == ["one", "two"] and text == "one\ntwo\n"
+
+
+async def test_a_cancelled_stream_kills_its_process(monkeypatch):
+    """A follow cut by the deploy timeout must not leave `podman logs -f` running."""
+    import asyncio
+
+    class Endless:
+        def __init__(self) -> None:
+            self.stdout = asyncio.StreamReader()
+            self.returncode: int | None = None
+            self.killed = False
+
+        def kill(self) -> None:
+            self.killed = True
+            self.returncode = -9
+
+        async def wait(self) -> int:
+            return self.returncode or 0
+
+    proc = Endless()
+
+    async def spawn(*args, **kwargs):
+        return proc
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    task = asyncio.ensure_future(Podman("podman").stream("logs", "-f", "deploy-heldso"))
+    await asyncio.sleep(0.01)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert proc.killed

@@ -1,5 +1,6 @@
 """Compose projects. Yard sets the env; the apply image runs docker-compose on the files as they are."""
 
+import asyncio
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -115,10 +116,21 @@ async def run(
     log: list[str] | None = None,
     on_line: Callable[[str], None] | None = None,
 ) -> int:
-    """Start the deploy container, follow its log, and return its exit code."""
+    """Start the deploy container, follow its log, and return its exit code.
+
+    A deploy container that runs past `config.deploy_seconds` (a build that hangs on the network) is
+    stopped: it held the app's deploy lock, so no check or deploy of the app could run again.
+    """
+    shown = on_line or (lambda _line: None)
     skip = await start(config, app, command, project, labels=labels or {}, log=log or [])
-    await follow(config, app, on_line or (lambda _line: None), skip=skip)
-    return await wait(config, app)
+    try:
+        async with asyncio.timeout(config.deploy_seconds or None):
+            await follow(config, app, shown, skip=skip)
+            return await wait(config, app)
+    except TimeoutError:
+        shown(f"!! {deploy_container(app)} ran past {config.deploy_seconds:g} s (YARD_DEPLOY_SECONDS). Yard stops it.")
+        await stop(config, app)
+        return await wait(config, app)
 
 
 async def start(
@@ -157,6 +169,11 @@ async def follow(config: Config, app: str, on_line: Callable[[str], None], *, sk
             on_line(line)
 
     await _podman(config).stream("logs", "-f", deploy_container(app), on_line=shown)
+
+
+async def stop(config: Config, app: str) -> None:
+    """Stop the deploy container. Its shell is PID 1 and ignores SIGTERM, so Podman kills it after the grace time."""
+    await _podman(config).stream("stop", deploy_container(app))
 
 
 async def wait(config: Config, app: str) -> int:

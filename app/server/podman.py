@@ -140,12 +140,18 @@ class Podman:
             ) from exc
         lines: list[str] = []
         assert proc.stdout is not None
-        while chunk := await proc.stdout.readline():
-            line = chunk.decode(errors="replace").rstrip("\n")
-            lines.append(line)
-            if on_line is not None:
-                on_line(line)
-        await proc.wait()
+        try:
+            while chunk := await proc.stdout.readline():
+                line = chunk.decode(errors="replace").rstrip("\n")
+                lines.append(line)
+                if on_line is not None:
+                    on_line(line)
+            await proc.wait()
+        except BaseException:
+            # A cancelled follow (a deploy past its time) must not leave `podman logs -f` running.
+            if proc.returncode is None:
+                proc.kill()
+            raise
         return proc.returncode or 0, "".join(line + "\n" for line in lines)
 
 

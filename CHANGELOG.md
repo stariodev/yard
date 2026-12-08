@@ -20,6 +20,8 @@
 
 - A follow of logs or events (`yard logs -f`, `yard app logs --deploy -f`, `yard events -f`) ends on the server when the client leaves, and journalctl stops. Before, the handler noticed the hang-up only at the next journal line, so a follow of a quiet container (a deploy container after its deploy) kept a journalctl process and the request open until the next deploy. A Yard that stops now ends each follow cleanly.
 
+- Yard stops a deploy container that runs longer than `YARD_DEPLOY_SECONDS` (default 1800; 0 waits forever), and the deploy fails with that line in its log. Before, a build that hung (a stalled base image pull) held the app's deploy lock until someone stopped `deploy-<name>` by hand: no check and no `yard app deploy` of that app ran in the meantime. A cut follow also stops its `podman logs -f`.
+
 ## 0.14.0
 
 ### Breaking

@@ -1486,3 +1486,30 @@ async def test_delete_reports_a_failed_purge(tmp_path: Path, monkeypatch: pytest
     assert [call["command"] for call in recorder.calls] == ["purge"]
     assert removed.purge_error == "the purge exited 1; read why: yard logs deploy-db"
     assert yard.store.list_apps() == []
+
+
+async def test_a_hung_deploy_is_stopped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A build that hangs held the app's deploy lock for good: no check or deploy of the app ran again."""
+    from dataclasses import replace
+
+    yard, recorder = _deploy_yard(tmp_path, monkeypatch)
+    yard.config = replace(yard.config, deploy_seconds=0.2)
+    host = recorder.host
+    assert host is not None
+    stopped = asyncio.Event()
+
+    async def hang(config, app, on_line, *, skip: int = 0) -> None:
+        on_line("== build localhost/heldso:abc")
+        await stopped.wait()
+
+    async def stop(config, app) -> None:
+        host.finish(app, 137)
+        stopped.set()
+
+    monkeypatch.setattr(compose, "follow", hang)
+    monkeypatch.setattr(compose, "stop", stop)
+    outcome = await asyncio.wait_for(apps.deploy(yard, "heldso"), 5)
+    assert outcome.status == "failed"
+    assert outcome.error == "apply exited 137"
+    assert any("ran past 0.2 s (YARD_DEPLOY_SECONDS)" in line for line in yard.deploys["heldso"].lines)
+    assert not yard.lock("heldso").locked()
