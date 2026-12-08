@@ -2,6 +2,7 @@
 
 import ast
 import json
+import os
 import re
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
@@ -421,12 +422,20 @@ def duration(delta: timedelta) -> str:
 
 
 def atomic_write(path: Path, text: str, mode: int = 0o600) -> None:
-    """A tmp file in the same directory, chmod, then a replace."""
+    """A tmp file in the same directory, then a replace. The tmp file has `mode` before it holds a byte,
+    so an env file or a key is never readable by others, not even for a moment or after a crash."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.tmp")
-    tmp.write_text(text)
-    tmp.chmod(mode)
-    tmp.replace(path)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode & 0o600)
+    try:
+        with os.fdopen(fd, "w") as handle:
+            # A stale tmp file keeps its old mode through O_CREAT, and the umask narrows a new one.
+            os.fchmod(handle.fileno(), mode)
+            handle.write(text)
+        tmp.replace(path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def ensure_file(path: Path, mode: int = 0o600) -> None:

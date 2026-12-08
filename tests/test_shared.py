@@ -1,6 +1,7 @@
 """Shared values: the error shape, name and env checks, atomic writes."""
 
 import json
+import os
 import re
 import stat
 import subprocess
@@ -359,3 +360,41 @@ def test_install_sh_writes_the_default_site():
     assert found, "install.sh no longer writes the site with printf"
     out = subprocess.run(["printf", found.group(1), "yard.example.com"], capture_output=True, text=True, check=True)
     assert out.stdout == default_site(["yard.example.com"], "yard-app-1:8000")
+
+
+def test_atomic_write_never_leaves_the_text_readable_by_others(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """The temp file is private from its first byte. A write that stops before the mode is set
+    (a crash, a full disk on chmod) left env secrets in a 0644 file under the usual umask."""
+    path = tmp_path / "env"
+    old = os.umask(0o022)
+    try:
+
+        def stop(*args, **kwargs):
+            raise OSError("stopped")
+
+        # The step that sets the mode fails, whichever call makes it.
+        monkeypatch.setattr(Path, "chmod", stop)
+        monkeypatch.setattr(os, "chmod", stop)
+        monkeypatch.setattr(os, "fchmod", stop)
+        with pytest.raises(OSError):
+            atomic_write(path, "SECRET=hunter2\n")
+    finally:
+        os.umask(old)
+    for item in tmp_path.iterdir():
+        assert stat.S_IMODE(item.stat().st_mode) & 0o077 == 0, f"{item.name} is readable by others"
+
+
+def test_atomic_write_keeps_the_given_mode(tmp_path: Path):
+    path = tmp_path / "site.caddy"
+    old = os.umask(0o077)
+    try:
+        atomic_write(path, "x {\n}\n", 0o644)
+    finally:
+        os.umask(old)
+    assert stat.S_IMODE(path.stat().st_mode) == 0o644
+    stale = tmp_path / "env.tmp"
+    stale.write_text("old")
+    stale.chmod(0o644)
+    atomic_write(tmp_path / "env", "A=1\n")
+    assert stat.S_IMODE((tmp_path / "env").stat().st_mode) == 0o600
+    assert (tmp_path / "env").read_text() == "A=1\n"

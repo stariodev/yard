@@ -6,6 +6,8 @@
 
 - `yard app rm` during a deploy of the app gets a 409 `deploy_running`. Before, the delete found no plan to purge, removed the record and the directory, and the deploy then started the containers of the removed app. The delete now also holds the app's deploy lock, so a check cannot start a deploy in the middle of it.
 
+- Yard and the CLI write an env file, a token, a forge key, or the CLI login through a temp file that is private (0600) before it holds a byte. Before, the temp file was created with the umask (0644 on most hosts) and narrowed only after the write, so the secret was readable by other users for that moment, and for good when the write stopped there. A failed write now removes its temp file.
+
 ## 0.14.0
 
 ### Breaking
