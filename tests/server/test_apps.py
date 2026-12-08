@@ -1678,3 +1678,37 @@ async def test_the_delete_refusal_names_the_way_out(tmp_path: Path, monkeypatch:
     with pytest.raises(YardError) as caught:
         await apps.delete(yard, "db")
     assert "sudo -u yard podman stop deploy-db" in caught.value.help_text
+
+
+@pytest.mark.parametrize("runs", ["", "Containerfile"])
+async def test_a_branch_gone_from_the_remote_is_a_check_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runs: str
+):
+    """remote_tip answers "" for a deleted branch. That read as a moved revision: a failed deploy replaced the
+    good record, and with an explicit runs a new fail container came on every check."""
+    yard = make_yard(tmp_path, skip_deploy=False)
+    yard.store.create_app("heldso", "https://origin.cursor.com/org/app", ref="main", trigger="push", runs=runs)
+    clone = _clone(yard, "heldso")
+    sha = git.head(clone)
+    _connect(monkeypatch)
+    state = {"tip": sha}
+
+    async def tip(*args, **kw):
+        return state["tip"]
+
+    async def sync(*args, **kw):
+        if not state["tip"]:
+            raise YardError(502, "git", "fatal: couldn't find remote ref main")
+        return sha
+
+    monkeypatch.setattr(git, "remote_tip", tip)
+    monkeypatch.setattr(git, "sync", sync)
+    _host, recorder = _hosted(yard, monkeypatch)
+    await _round(yard)
+    state["tip"] = ""
+    for _ in range(3):
+        await _round(yard)
+    assert [call["command"] for call in recorder.calls] == ["up"]
+    record = await status.last_deploy(yard, "heldso")
+    assert record is not None and record.status == "ok" and record.sha == sha
+    assert yard.tips["heldso"].error == "branch main is not on https://origin.cursor.com/org/app"

@@ -462,6 +462,14 @@ async def _revision(yard: Yard, app: App) -> str:
         token = await forge.token(app.repo)
         tip = await git.remote_tip(yard.config.clone(app.name), clone_url(app.repo), app.ref, token)
         forge.last_check = now()
+        if not tip:
+            # A branch deleted on the remote is a check error: a deploy would only fail and replace the good record.
+            raise YardError(
+                502,
+                "no_branch",
+                f"branch {app.ref} is not on {app.repo}",
+                help_text=f"Push the branch, or follow another: yard app set --app {app.name} --ref BRANCH",
+            )
         return tip
     if app.image:
         return await sources.digest(app.image)

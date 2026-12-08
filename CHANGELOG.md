@@ -27,6 +27,8 @@
 
 - A ref that starts with `-`, or holds `:` or a control character, gets a 400 `bad_ref`, and `git fetch` takes the full `refs/heads/<ref>`. Before, `git fetch --depth 1 origin <ref>` read a ref like `--upload-pack=<program>` or `--depth=1` as an option. An image name part must start with a letter or a digit.
 
+- A branch deleted on the remote is a check error (`branch <ref> is not on <repo>`, in the `source <app>` row of `yard status --full`). The check starts no deploy, and the record of the last good deploy stays. Before, the empty tip read as a moved revision: one failed deploy replaced the good record, and an app with an explicit `runs` got a new fail container on every check.
+
 ## 0.14.0
 
 ### Breaking
