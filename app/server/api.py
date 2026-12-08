@@ -350,10 +350,10 @@ async def _stream_journal(
     w.headers.set("content-type", "text/plain; charset=utf-8")
     w.write_headers(200)
     held: Held[str] | None = Held(log_filter) if log_filter else None
-    async with aclosing(journal.follow_entries(proc, tick=0.5 if held else None)) as stream:
+    # c.alive ends the read when the client leaves or Yard stops: a quiet container may log no next line,
+    # and the handler and journalctl would wait for it.
+    async with c.alive(), aclosing(journal.follow_entries(proc, tick=0.5 if held else None)) as stream:
         async for entry in stream:
-            if c.disconnected:
-                break
             out: list[str] = []
             if entry is not None and (line := journal.format_line(entry)):
                 out = [line] if held is None else held.push(line, journal.message_text(entry), time.monotonic())
@@ -363,6 +363,8 @@ async def _stream_journal(
             for line in out:
                 w.write(line.encode() + b"\n")
                 await w.drain()
+    if c.disconnected:
+        return
     for line in held.drain() if held else []:
         w.write(line.encode() + b"\n")
         await w.drain()
@@ -382,15 +384,15 @@ async def _stream_events(
     proc = await journal.follow(config, _EVENT_MATCHES, lines=None if start else 0, since=since, after=after)
     w.headers.set("content-type", "application/x-ndjson")
     w.write_headers(200)
-    async with aclosing(journal.follow_entries(proc)) as stream:
+    # c.alive ends the read when the client leaves or Yard stops; events can be hours apart.
+    async with c.alive(), aclosing(journal.follow_entries(proc)) as stream:
         async for entry in stream:
-            if c.disconnected:
-                break
             row = _event_row(entry) if entry is not None else None
             if row and _event_keeps(row, *want):
                 w.write(json.dumps(row).encode() + b"\n")
                 await w.drain()
-    w.end()
+    if not c.disconnected:
+        w.end()
 
 
 def _env_set_event(config: Config, c: Context, name: str, keys: list[str], removed: list[str]) -> None:

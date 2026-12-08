@@ -903,3 +903,64 @@ async def test_logs_follow_expires_a_held_trace_during_traffic(yard_trickle):
     # The held trace ages out mid-stream: the last line is a tick, not the
     # child a drain would have flushed after every other line.
     assert names[-1] == "tick 8"
+
+
+class _QuietJournal:
+    """A journalctl -f that prints one entry and then waits for more, like a container that logs no more."""
+
+    def __init__(self, first: str) -> None:
+        import asyncio
+
+        self.stdout = asyncio.StreamReader()
+        self.stdout.feed_data(first.encode() + b"\n")
+        self.returncode: int | None = None
+        self.killed = asyncio.Event()
+
+    def kill(self) -> None:
+        self.returncode = -9
+        self.stdout.feed_eof()
+        self.killed.set()
+
+    async def wait(self) -> int:
+        await self.killed.wait()
+        return self.returncode or 0
+
+
+@pytest.mark.parametrize(
+    ("path", "first"),
+    [
+        ("/api/v1/logs?container=deploy-heldso&follow=1", ENTRY),
+        ("/api/v1/events?follow=1", YARD_DEPLOY),
+    ],
+)
+async def test_a_follow_ends_when_the_client_leaves(tmp_path: Path, monkeypatch, path: str, first: str):
+    """A client that leaves a quiet follow (yard app logs --deploy -f after the deploy, yard events -f) ended
+    nothing: the handler waited on the next journal line, and journalctl ran on until one came."""
+    import asyncio
+    import time
+
+    script = tmp_path / "journalctl"
+    (tmp_path / "journal").mkdir()
+    started: list[_QuietJournal] = []
+    real = asyncio.create_subprocess_exec
+
+    async def spawn(program, *args, **kwargs):
+        if str(program) != str(script):
+            return await real(program, *args, **kwargs)
+        started.append(_QuietJournal(first))
+        return started[-1]
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    async with serve(tmp_path, monkeypatch, journalctl=str(script), journal_dir="journal", timeout=4) as (
+        client,
+        token,
+    ):
+        begun = time.monotonic()
+        async with client.stream("GET", path, headers={**auth(token), "accept-encoding": "identity"}) as res:
+            assert res.status_code == 200
+            async for chunk in res.iter_bytes():
+                if chunk.strip():
+                    break
+        left = time.monotonic() - begun
+        assert started and started[0].killed.is_set()
+        assert left < 2, f"the handler outlived the client by {left:.1f} s"
