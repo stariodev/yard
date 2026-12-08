@@ -2356,6 +2356,8 @@ def test_app_new_writes_no_site_when_the_deploy_stream_ends_early(
     captured = capsys.readouterr()
     assert "The outcome of the deploy is unknown. Check: yard app status --app umami" in captured.out
     assert "yard caddy edit --app umami" in captured.out
+    # The site text --caddy would have saved, ready to paste.
+    assert "umami.example.com {\n\treverse_proxy umami-app-1:8000 {\n" in captured.out
 
 
 def test_app_deploy_failed_names_the_error(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture):

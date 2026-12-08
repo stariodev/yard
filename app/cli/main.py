@@ -252,17 +252,24 @@ def _cmd_app_new(args: argparse.Namespace) -> None:
         # The outcome stayed unknown: the deploy may still fail, so no site yet.
         if not client.out.json:
             print(f"The outcome of the deploy is unknown. Check: yard app status --app {name}")
-            if hosts:
-                print(f"Caddy has no site for {name} yet. After a good deploy, run: yard caddy edit --app {name}")
+            _print_site_draft(name, hosts, 8000 if "repo" in source else 0)
         raise SystemExit(1)
     if not client.out.json:
         _print_deploy_note(note, name)
     if note.get("status") == "failed":
-        if hosts:
-            print(f"Caddy has no site for {name} yet. After a good deploy, run: yard caddy edit --app {name}")
+        _print_site_draft(name, hosts, 8000 if "repo" in source else 0)
         client.die(f"{name} was created, but the first deploy failed.")
     # A repo app listens on 8000 (the templates set it). An image or a URL app must expose one port.
     _write_default_site(session, name, hosts, int(note.get("port") or 0) or (8000 if "repo" in source else 0))
+
+
+def _print_site_draft(name: str, hosts: list[str], port: int) -> None:
+    """No site was written: the text `--caddy` would have saved, ready to paste into yard caddy edit."""
+    if not hosts:
+        return
+    print(f"Caddy has no site for {name} yet. After a good deploy, run: yard caddy edit --app {name}")
+    print("and save this site (set PORT to the port the app listens on):" if not port else "and save this site:")
+    print(default_site(hosts, f"{app_container(name)}:{port or 'PORT'}"), end="")
 
 
 def _new_app_env(args: argparse.Namespace, name: str) -> dict[str, str]:
