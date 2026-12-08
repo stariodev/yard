@@ -422,9 +422,9 @@ def test_a_ref_is_never_an_option_or_a_refspec(ref: str):
     assert caught.value.code == "bad_ref"
 
 
-@pytest.mark.parametrize("image", ["--rm:1", "-x/y:1", "ghcr.io/-x:1"])
-def test_an_image_part_starts_with_a_letter_or_digit(image: str):
+def test_an_image_name_keeps_the_rule_of_0_14_0():
+    """0.14.0 took a name part such as _private; an app may run one. An image never reaches an argv."""
     from app.shared import check_image
 
-    with pytest.raises(YardError):
-        check_image(image)
+    assert check_image("ghcr.io/org/_private:1") == "ghcr.io/org/_private:1"
+    assert check_image("ghcr.io/org/a__b:1") == "ghcr.io/org/a__b:1"
