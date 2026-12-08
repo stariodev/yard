@@ -25,6 +25,8 @@
 
 - `yard app new --caddy HOST` writes no site when the deploy stream ends without an outcome (a Yard restart during the first deploy). It says so, names `yard caddy edit`, prints the site text to paste there (also after a failed first deploy), and exits 1. Before, it wrote the default site for a deploy that might still fail.
 
+- A ref that starts with `-`, or holds `:` or a control character, gets a 400 `bad_ref`, and `git fetch` takes the full `refs/heads/<ref>`. Before, `git fetch --depth 1 origin <ref>` read a ref like `--upload-pack=<program>` or `--depth=1` as an option. An image name part must start with a letter or a digit.
+
 ## 0.14.0
 
 ### Breaking

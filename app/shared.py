@@ -83,12 +83,19 @@ def check_app_name(name: str) -> None:
 
 
 def check_ref(ref: str) -> None:
-    if not ref or ".." in ref or ref.startswith("/") or any(ch in ref for ch in " \t\\"):
+    # A leading - would read as a git option, and : makes a refspec; git refuses both in a branch name anyway.
+    if (
+        not ref
+        or ".." in ref
+        or ref.startswith(("/", "-"))
+        or any(ch in ref for ch in " \t\\:")
+        or any(ord(ch) < 32 or ord(ch) == 127 for ch in ref)
+    ):
         raise YardError(
             400,
             "bad_ref",
             f"{ref!r}: ref must be a branch name",
-            help_text="Use a branch name. Do not start with a slash, and do not use spaces or ..",
+            help_text="Use a branch name. Do not start with a slash or a -, and do not use spaces, :, or ..",
         )
 
 
@@ -450,7 +457,7 @@ def ensure_file(path: Path, mode: int = 0o600) -> None:
         atomic_write(path, "", mode)
 
 
-_IMAGE_REPO = re.compile(r"[a-z0-9._-]+")
+_IMAGE_REPO = re.compile(r"[a-z0-9][a-z0-9._-]*")
 _IMAGE_TAG = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}")
 _IMAGE_DIGEST = re.compile(r"[0-9a-f]{64}")
 

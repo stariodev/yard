@@ -52,7 +52,8 @@ async def sync(clone: Path, url: str, ref: str, token: str = "") -> str:
         await git("init", cwd=clone)
         await git("remote", "add", "origin", url, cwd=clone)
     await git("remote", "set-url", "origin", url, cwd=clone)
-    await git("fetch", "--depth", "1", "origin", ref, cwd=clone, token=token)
+    # The full ref name never starts with -, so git cannot read it as an option, whatever the record holds.
+    await git("fetch", "--depth", "1", "origin", f"refs/heads/{ref}", cwd=clone, token=token)
     await git("reset", "--hard", "FETCH_HEAD", cwd=clone)
     await git("clean", "-ffdx", cwd=clone)
     return await git("rev-parse", "HEAD", cwd=clone)

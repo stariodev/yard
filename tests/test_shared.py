@@ -413,3 +413,18 @@ def test_atomic_write_does_not_follow_a_planted_tmp_symlink(tmp_path: Path):
     assert stat.S_IMODE(victim.stat().st_mode) == 0o644
     assert (folder / "env").read_text() == "SECRET=1\n"
     assert not (folder / "env").is_symlink()
+
+
+@pytest.mark.parametrize("ref", ["-x", "--upload-pack=/tmp/x", "--depth=1", "main:refs/heads/x", "a\x00b", "a\nb"])
+def test_a_ref_is_never_an_option_or_a_refspec(ref: str):
+    with pytest.raises(YardError) as caught:
+        check_ref(ref)
+    assert caught.value.code == "bad_ref"
+
+
+@pytest.mark.parametrize("image", ["--rm:1", "-x/y:1", "ghcr.io/-x:1"])
+def test_an_image_part_starts_with_a_letter_or_digit(image: str):
+    from app.shared import check_image
+
+    with pytest.raises(YardError):
+        check_image(image)

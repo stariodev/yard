@@ -124,3 +124,18 @@ async def test_a_missing_branch_fails_the_sync(tmp_path):
 
 def test_head_is_empty_without_a_clone(tmp_path):
     assert git.head(tmp_path / "repo") == ""
+
+
+async def test_an_option_like_ref_is_never_an_option(tmp_path):
+    """`git fetch --depth 1 origin <ref>` read a ref that starts with - as an option: --upload-pack ran a
+    program on a local remote, and --depth=1 fetched the default branch. The ref is now refs/heads/<ref>."""
+    remote = _remote(tmp_path)
+    marker = tmp_path / "ran"
+    script = tmp_path / "pack.sh"
+    script.write_text(f'#!/bin/sh\ntouch "{marker}"\nexec git-upload-pack "$@"\n')
+    script.chmod(0o755)
+    with pytest.raises(YardError):
+        await git.sync(tmp_path / "repo", str(remote), f"--upload-pack={script}")
+    assert not marker.exists()
+    with pytest.raises(YardError):
+        await git.sync(tmp_path / "other", str(remote), "--depth=1")
