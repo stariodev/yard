@@ -18,6 +18,13 @@ from app.cli.main import main
 from tests.conftest import stamp, status_report
 
 
+@pytest.fixture(autouse=True)
+def _short_polls(monkeypatch: pytest.MonkeyPatch):
+    """A deploy stream with no outcome polls GET /deploy; in tests for a second at most."""
+    monkeypatch.setattr(cli, "POLL_SECONDS", 1.0, raising=False)
+    monkeypatch.setattr(cli, "POLL_EVERY", 0.02, raising=False)
+
+
 def _forge_rows(fake):
     """POST /forges/NAME/installations answers that forge's row from the fake's GET /forges."""
 
@@ -2163,7 +2170,7 @@ class _DroppingServer:
     An empty reply closes before any answer, like a Yard that restarts during the call.
     """
 
-    def __init__(self, replies: dict[str, bytes]) -> None:
+    def __init__(self, replies: dict[str, bytes | list[bytes]]) -> None:
         import socket
         import threading
 
@@ -2190,7 +2197,11 @@ class _DroppingServer:
                     head += chunk
                 line = head.split(b"\r\n", 1)[0].decode()
                 method, path = line.split(" ")[:2] if line else ("", "")
-                conn.sendall(self.replies.get(f"{method} {path}", b""))
+                # A list answers its items in turn and then its last one: a server that comes back.
+                reply = self.replies.get(f"{method} {path}", b"")
+                if isinstance(reply, list):
+                    reply = reply.pop(0) if len(reply) > 1 else reply[0]
+                conn.sendall(reply)
 
     def close(self) -> None:
         self.sock.close()
@@ -2212,35 +2223,93 @@ def test_a_dropped_connection_names_the_url(monkeypatch: pytest.MonkeyPatch, cap
     assert "sudo -u yard podman ps" in err
 
 
-def test_a_deploy_of_yard_that_drops_the_stream_says_so(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture):
-    """A deploy of Yard replaces the server that streams the log: the chunked stream stops mid-way."""
-    started = json.dumps({"deploy": {"id": "a1", "app": "yard", "status": "running"}}).encode()
-    line = json.dumps({"line": "== build localhost/yard:abc"}).encode() + b"\n"
-    server = _DroppingServer(
+def _json_reply(status: str, body: dict) -> bytes:
+    raw = json.dumps(body).encode()
+    return f"HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {len(raw)}\r\n\r\n".encode() + raw
+
+
+def _dropping_deploy(app: str, outcome: list[bytes]) -> _DroppingServer:
+    """POST /deploy starts a job at 12:00:00; its stream sends one line and drops; GET /deploy answers `outcome`."""
+    started = {"deploy": {"id": "a1", "app": app, "status": "running", "started": "2026-12-09T12:00:00Z"}}
+    line = json.dumps({"line": f"== build localhost/{app}:abc"}).encode() + b"\n"
+    return _DroppingServer(
         {
-            "POST /api/v1/apps/yard/deploy": (
-                b"HTTP/1.1 202 Accepted\r\ncontent-type: application/json\r\n"
-                + f"content-length: {len(started)}\r\n\r\n".encode()
-                + started
-            ),
+            f"POST /api/v1/apps/{app}/deploy": _json_reply("202 Accepted", started),
             # One whole chunk, then the start of a second one, then the socket closes.
-            "GET /api/v1/apps/yard/deploy?follow=1": (
+            f"GET /api/v1/apps/{app}/deploy?follow=1": (
                 b"HTTP/1.1 200 OK\r\ncontent-type: application/x-ndjson\r\ntransfer-encoding: chunked\r\n\r\n"
                 + f"{len(line):x}\r\n".encode()
                 + line
                 + b'\r\n40\r\n{"line"'
             ),
+            f"GET /api/v1/apps/{app}/deploy": outcome,
         }
     )
+
+
+def _record(status: str, started: str, **more: str) -> bytes:
+    return _json_reply("200 OK", {"deploy": {"status": status, "started": started, "image": "localhost/x:abc", **more}})
+
+
+def _run_cli(monkeypatch: pytest.MonkeyPatch, server: _DroppingServer, argv: list[str]) -> int:
     monkeypatch.setenv("YARD_URL", server.url)
     monkeypatch.setenv("YARD_TOKEN", "token")
     try:
-        main(["app", "deploy", "--app", "yard"])
+        main(argv)
+    except SystemExit as exc:
+        return int(exc.code or 0)
     finally:
         server.close()
+    return 0
+
+
+def test_a_deploy_of_yard_ends_with_its_real_outcome(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture):
+    """A deploy of Yard replaces the server that streams the log. The CLI waits out the restart (refused,
+    dropped, the old record still running) and prints the outcome of this deploy."""
+    server = _dropping_deploy(
+        "yard",
+        [
+            b"",  # the server is gone
+            _record("running", "2026-12-09T12:00:01Z"),
+            _record("ok", "2026-12-09T12:00:01Z"),
+        ],
+    )
+    code = _run_cli(monkeypatch, server, ["app", "deploy", "--app", "yard"])
     out = capsys.readouterr().out
+    assert code == 0
     assert "== build localhost/yard:abc" in out
-    assert "The log stream ended before the deploy did. Check: yard app status --app yard" in out
+    assert "waiting for the outcome" in out
+    assert "ok  localhost/x:abc" in out
+
+
+def test_a_dropped_deploy_that_failed_exits_1(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture):
+    server = _dropping_deploy("web", [_record("failed", "2026-12-09T12:00:01Z", error="apply exited 1")])
+    assert _run_cli(monkeypatch, server, ["app", "deploy", "--app", "web"]) == 1
+    out = capsys.readouterr().out
+    assert "failed  localhost/x:abc" in out and "apply exited 1" in out
+
+
+def test_a_dropped_deploy_with_no_outcome_exits_1(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture):
+    """Only the deploy before this one answers (it started before this job): the outcome stays unknown."""
+    server = _dropping_deploy("web", [_record("ok", "2026-12-09T11:00:00Z")])
+    assert _run_cli(monkeypatch, server, ["app", "deploy", "--app", "web"]) == 1
+    out = capsys.readouterr().out
+    assert "The outcome of the deploy is unknown. Check: yard app status --app web" in out
+    assert "ok  localhost" not in out
+
+
+def test_a_dropped_deploy_with_no_server_exits_1(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture):
+    """The reviewer's probe: the stream drops and nothing answers after it. Exit 1, not 0."""
+    server = _dropping_deploy("web", [b""])
+    assert _run_cli(monkeypatch, server, ["app", "deploy", "--app", "web"]) == 1
+    assert _run_cli(monkeypatch, _dropping_deploy("web", [b""]), ["app", "deploy", "--app", "web", "--json"]) == 1
+
+
+def test_a_dropped_deploy_in_json_prints_the_outcome(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture):
+    server = _dropping_deploy("web", [_record("failed", "2026-12-09T12:00:01Z")])
+    assert _run_cli(monkeypatch, server, ["app", "deploy", "--app", "web", "--json"]) == 1
+    rows = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.strip()]
+    assert rows[-1]["deploy"]["status"] == "failed"
 
 
 def test_app_rm_warns_when_the_purge_failed(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture):
@@ -2285,7 +2354,7 @@ def test_app_new_writes_no_site_when_the_deploy_stream_ends_early(
     assert caught.value.code == 1
     assert not [call for call in sent if call[0] == "PUT"]
     captured = capsys.readouterr()
-    assert "The log stream ended before the deploy did. Check: yard app status --app umami" in captured.out
+    assert "The outcome of the deploy is unknown. Check: yard app status --app umami" in captured.out
     assert "yard caddy edit --app umami" in captured.out
 
 

@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
@@ -43,6 +44,7 @@ from app.shared import (
     explain,
     format_bytes,
     format_env,
+    parse,
     parse_env,
 )
 
@@ -245,11 +247,11 @@ def _cmd_app_new(args: argparse.Namespace) -> None:
     code, text = client.api_try(session, "POST", f"/api/v1/apps/{quote(name)}/deploy", {})
     if code >= 300:
         client.die(f"{name} was created, but the first deploy failed.\n" + (client.error_text(text)))
-    note = _follow_deploy(session, name) or {}
+    note = _follow_deploy(session, name, _started(text)) or {}
     if not note:
-        # The stream ended with no outcome (a Yard restart): the deploy may still fail, so no site yet.
+        # The outcome stayed unknown: the deploy may still fail, so no site yet.
         if not client.out.json:
-            print(f"The log stream ended before the deploy did. Check: yard app status --app {name}")
+            print(f"The outcome of the deploy is unknown. Check: yard app status --app {name}")
             if hosts:
                 print(f"Caddy has no site for {name} yet. After a good deploy, run: yard caddy edit --app {name}")
         raise SystemExit(1)
@@ -390,7 +392,7 @@ def _cmd_app_logs(args: argparse.Namespace) -> None:
         record = wrap.get("deploy") if isinstance(wrap, dict) else None
         if isinstance(record, dict) and record.get("status") == "running":
             # A running deploy streams its lines from the start, the sync included.
-            _follow_deploy(session, name)
+            _follow_deploy(session, name, str(record.get("started") or ""))
             return
     # The deploy container's log is the last deploy, in the journal.
     container = args.container or (deploy_container(name) if args.deploy else app_container(name))
@@ -454,8 +456,17 @@ def _follow_events(session: client.Client, path: str) -> None:
             client.die(client.stream_ended(session, exc))
 
 
-def _follow_deploy(session: client.Client, name: str) -> dict:
-    """Print the deploy log live; return the final deploy object."""
+# After a stream that ends with no outcome, the CLI asks GET /deploy (0.14.0 has it) this long.
+POLL_SECONDS = 600.0
+POLL_EVERY = 2.0
+
+
+def _follow_deploy(session: client.Client, name: str, since: str = "") -> dict:
+    """Print the deploy log live; return the final deploy object, {} when the outcome stays unknown.
+
+    `since` is the start of this deploy (the job's `started`). A stream that ends with no final object (a
+    deploy of Yard restarts the server that streams it) falls back to polling for the outcome.
+    """
     final: dict = {}
     with client.open_stream(session, f"/api/v1/apps/{quote(name)}/deploy?follow=1") as response:
         try:
@@ -477,25 +488,59 @@ def _follow_deploy(session: client.Client, name: str) -> dict:
         except BrokenPipeError:
             raise
         except client.DROPPED:
-            # A deploy of Yard itself replaces the server that streams the log. The caller says so.
             pass
+    if final:
+        return final
+    if not client.out.json:
+        print("The log stream ended before the deploy did. Yard may be restarting; waiting for the outcome…")
+    final = _await_outcome(session, name, since)
+    if final and client.out.json:
+        print(json.dumps({"deploy": final}), flush=True)
     return final
+
+
+def _await_outcome(session: client.Client, name: str, since: str) -> dict:
+    """Poll GET /deploy until a deploy that started at `since` or later has ended; {} at POLL_SECONDS.
+
+    An older record is the deploy before this one (the server lost this one before it started a container).
+    """
+    floor = parse(since)
+    deadline = time.monotonic() + POLL_SECONDS
+    while True:
+        found = client.api_quiet(session, f"/api/v1/apps/{quote(name)}/deploy")
+        record = found.get("deploy") if isinstance(found, dict) else None
+        if isinstance(record, dict) and str(record.get("status") or "running") != "running":
+            started = parse(str(record.get("started") or ""))
+            if floor is None or (started is not None and started >= floor):
+                return record
+        if time.monotonic() + POLL_EVERY > deadline:
+            return {}
+        time.sleep(POLL_EVERY)
+
+
+def _started(raw: str) -> str:
+    """The `started` of the job in a POST /deploy answer."""
+    try:
+        found = json.loads(raw)
+    except ValueError:
+        return ""
+    deploy = found.get("deploy") if isinstance(found, dict) else None
+    return str(deploy.get("started") or "") if isinstance(deploy, dict) else ""
 
 
 def _cmd_app_deploy(args: argparse.Namespace) -> None:
     session = client.load(args)
     name = checkout.app_name(session, args)
-    client.api(session, "POST", f"/api/v1/apps/{quote(name)}/deploy", {})
+    raw = client.api(session, "POST", f"/api/v1/apps/{quote(name)}/deploy", {})
     if not client.out.json:
         print(f"Deploying {name} now…")
-    note = _follow_deploy(session, name)
-    if client.out.json:
-        return
+    note = _follow_deploy(session, name, _started(raw))
     if not note:
-        # A deploy of Yard itself replaces the server that streams the log.
-        print(f"The log stream ended before the deploy did. Check: yard app status --app {name}")
-        return
-    _print_deploy_note(note, name)
+        if not client.out.json:
+            print(f"The outcome of the deploy is unknown. Check: yard app status --app {name}")
+        sys.exit(1)
+    if not client.out.json:
+        _print_deploy_note(note, name)
     if note.get("status") == "failed":
         sys.exit(1)
 

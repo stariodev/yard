@@ -168,6 +168,18 @@ def _unreachable(client: Client, reason: str, method: str, path: str) -> str:
     return message
 
 
+def api_quiet(client: Client, path: str, timeout: int = 10) -> Any:
+    """A GET that never dies: the JSON answer, or None on any failure (refused, dropped, a proxy's 502).
+
+    A deploy of Yard restarts the server, so a poller must outlast it.
+    """
+    try:
+        with urllib.request.urlopen(request(client, "GET", path, None), timeout=timeout) as response:
+            return json.loads(response.read())
+    except (urllib.error.URLError, *DROPPED, OSError, ValueError):
+        return None
+
+
 def request(client: Client, method: str, path: str, body: object) -> urllib.request.Request:
     data = body if isinstance(body, bytes) or body is None else json.dumps(body).encode()
     headers = {"authorization": f"Bearer {client.token}"}
