@@ -502,7 +502,12 @@ async def _refresh_wanted(yard: Yard, forge: Forge) -> None:
     try:
         while forge.name in yard.installs_wanted:
             yard.installs_wanted.discard(forge.name)
-            await refresh_installations(yard, forge)
+            # Any failure (a raw TimeoutError from urllib) ends this refresh, not the loop: a delivery that
+            # came in during it still gets its refresh.
+            try:
+                await refresh_installations(yard, forge)
+            except Exception as exc:
+                log.warning("%s installation: %s", forge.name, exc)
     finally:
         yard.installing.pop(forge.name, None)
 

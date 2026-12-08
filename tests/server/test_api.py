@@ -1188,3 +1188,28 @@ async def test_an_origin_installation_delivery_without_an_app_asks_nothing(yard,
     assert (await client.post("/hooks/origin", content=body)).status_code == 204
     await client.drain_tasks()
     assert calls == []
+
+
+async def test_a_crashed_installation_refresh_still_runs_the_pending_one(yard, monkeypatch):
+    """A raw TimeoutError from urllib ended the refresh loop, and a delivery that came in during it was lost."""
+    client, _token, _root = yard
+    monkeypatch.setattr(Origin, "app_id", property(lambda self: "app_1"))
+    gate = asyncio.Event()
+    calls = []
+
+    async def find(self):
+        calls.append(1)
+        if len(calls) == 1:
+            await gate.wait()
+            raise TimeoutError("timed out")
+        return []
+
+    monkeypatch.setattr(Origin, "find_installations", find)
+    body = json.dumps({"event": {"type": "installation.created", "payload": {}}})
+    assert (await client.post("/hooks/origin", content=body)).status_code == 204
+    while not calls:
+        await asyncio.sleep(0.01)
+    assert (await client.post("/hooks/origin", content=body)).status_code == 204
+    gate.set()
+    await client.drain_tasks()
+    assert len(calls) == 2
