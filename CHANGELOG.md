@@ -30,6 +30,8 @@
 
 - A branch deleted on the remote is a check error (`<ref> is not a branch or a tag on <repo>`, in the `source <app>` row of `yard status --full`). The check starts no deploy, and the record of the last good deploy stays. Before, the empty tip read as a moved revision: one failed deploy replaced the good record, and an app with an explicit `runs` got a new fail container on every check.
 
+- `PATCH /api/v1/apps/{name}` checks only the fields whose value it changes. A record written under older rules (a ref that the new ref check refuses) still takes an unrelated change, such as `trigger=manual`.
+
 ## 0.14.0
 
 ### Breaking

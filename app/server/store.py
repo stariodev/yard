@@ -6,7 +6,7 @@ import hashlib
 import hmac
 import os
 import secrets
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from app.shared import (
@@ -253,6 +253,7 @@ class Store:
             **source,
             ref=ref if ref is not None else (app.ref if keep else ""),
             runs=runs if runs is not None else (app.runs if keep else ""),
+            stored=replace(app),
         )
         self._write(app)
         return app
@@ -391,8 +392,18 @@ def _read_app(name: str, text: str) -> App:
     return App(name, **{**fields, "trigger": fields["trigger"] or "push"})
 
 
-def _set_source(app: App, *, repo: str, ref: str, runs: str, image: str, compose_url: str) -> None:
-    """Check and set the source. One of repo, image, and compose_url; ref and runs belong to a repo."""
+def _set_source(
+    app: App, *, repo: str, ref: str, runs: str, image: str, compose_url: str, stored: App | None = None
+) -> None:
+    """Check and set the source. One of repo, image, and compose_url; ref and runs belong to a repo.
+
+    A value equal to the `stored` record's is not checked again: a record written under older rules
+    still takes an unrelated change, such as a new trigger.
+    """
+
+    def new(field: str, value: str) -> bool:
+        return stored is None or getattr(stored, field) != value
+
     if sum(1 for value in (repo, image, compose_url) if value) > 1:
         raise _two_sources()
     if (ref or runs) and not repo:
@@ -402,13 +413,15 @@ def _set_source(app: App, *, repo: str, ref: str, runs: str, image: str, compose
             f"ref and runs belong to a repo, and {app.name} has no repo",
             help_text="Give the app a repo: yard app set --repo https://<forge>/<owner>/<name>",
         )
-    app.repo = check_repo(repo) if repo else ""
+    app.repo = (check_repo(repo) if new("repo", repo) else repo) if repo else ""
     app.ref = ref or "main" if repo else ""
-    if app.ref:
+    if app.ref and new("ref", app.ref):
         check_ref(app.ref)
-    app.runs = check_runs(runs) if repo else ""
-    app.image = check_image(image) if image else ""
-    app.compose_url = check_compose_url(compose_url) if compose_url else ""
+    app.runs = (check_runs(runs) if new("runs", runs) else runs) if repo else ""
+    app.image = (check_image(image) if new("image", image) else image) if image else ""
+    app.compose_url = (
+        (check_compose_url(compose_url) if new("compose_url", compose_url) else compose_url) if compose_url else ""
+    )
 
 
 def _two_sources() -> YardError:

@@ -182,3 +182,21 @@ def test_the_deploy_limit_reads_from_the_env(monkeypatch: pytest.MonkeyPatch):
     assert Config.from_env().deploy_seconds == 0
     monkeypatch.delenv("YARD_DEPLOY_SECONDS")
     assert Config.from_env().deploy_seconds == 1800
+
+
+def test_a_record_from_older_rules_takes_an_unrelated_change(tmp_path):
+    """A stored ref or image that the current checks refuse made every PATCH of that app a 400."""
+    store = Store.open(tmp_path)
+    store.create_app("web", "https://github.com/org/web", ref="main")
+    store.create_app("img", image="postgres:17")
+    record = tmp_path / "apps" / "web" / "app"
+    record.write_text(record.read_text().replace("ref main", "ref -weird"))
+    (tmp_path / "apps" / "img" / "app").write_text("image -x:1\ntrigger push\n")
+    assert store.update_app("web", trigger="manual").trigger == "manual"
+    assert store.app("web").ref == "-weird"
+    assert store.update_app("img", trigger="manual").image == "-x:1"
+    # A change of the field itself is checked.
+    with pytest.raises(YardError) as caught:
+        store.update_app("web", ref="-other")
+    assert caught.value.code == "bad_ref"
+    assert store.update_app("web", ref="main").ref == "main"
