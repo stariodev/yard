@@ -175,8 +175,12 @@ async def _deploy(yard: Yard, job: Job) -> Record:
     running = listed.get(deploy_container(name))
     if running is not None and running.running:
         job.push(f"== {deploy_container(name)} is running. This deploy follows it.")
-        await compose.follow(config, name, job.push)
-        await compose.wait(config, name)
+        # After a Yard restart this is the only watch on that build: its limit counts from its start.
+        started = running.started.timestamp() if running.started else None
+        try:
+            await compose.watch(config, name, job.push, started=started)
+        except compose.TimedOut as exc:
+            return await _record_failure(yard, job, {**running.labels, "error": exc.message}, exc.message)
         # The deploy it followed may run an older revision: check again.
         want(yard, [name])
         return await _read_record(yard, job)
@@ -193,14 +197,24 @@ async def _deploy(yard: Yard, job: Job) -> Record:
             raise
         error = str(exc) if isinstance(exc, YardError) else f"{type(exc).__name__}: {exc}"
         job.push(f"!! {error}")
-        try:
-            await compose.run(config, name, "fail", None, labels=_labels(job, target, before, error), log=job.lines)
-        except YardError as failed:
-            log.warning("deploy record %s: %s", name, failed.message)
-            return _memory_record(job, "failed", error)
-        return await _read_record(yard, job)
+        return await _record_failure(yard, job, _labels(job, target, before, error), error)
     labels = _labels(job, target, before)
-    await compose.run(config, name, "up", project, labels=labels, log=job.lines, on_line=job.push)
+    try:
+        await compose.run(config, name, "up", project, labels=labels, log=job.lines, on_line=job.push)
+    except compose.TimedOut as exc:
+        # Stopped in its build: nothing was replaced, so the plan before still runs. The record says why,
+        # and the check does not try this revision again: a build that hangs would hang on every check.
+        return await _record_failure(yard, job, _labels(job, target, before, exc.message), exc.message)
+    return await _read_record(yard, job)
+
+
+async def _record_failure(yard: Yard, job: Job, labels: dict[str, str], error: str) -> Record:
+    """A deploy that ended before the apply did its work: the `fail` container records it with `error`."""
+    try:
+        await compose.run(yard.config, job.app, "fail", None, labels=labels, log=job.lines)
+    except YardError as failed:
+        log.warning("deploy record %s: %s", job.app, failed.message)
+        return _memory_record(job, "failed", error)
     return await _read_record(yard, job)
 
 

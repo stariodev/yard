@@ -8,6 +8,7 @@ import subprocess
 import time
 from dataclasses import asdict
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -1488,30 +1489,52 @@ async def test_delete_reports_a_failed_purge(tmp_path: Path, monkeypatch: pytest
     assert yard.store.list_apps() == []
 
 
+def _hang_the_build(monkeypatch: pytest.MonkeyPatch, recorder: _Apply, *lines: str) -> dict:
+    """The next followed deploy container prints `lines` and then hangs until compose.stop ends it (exit 137).
+
+    Every later container (the `fail` record) runs as the fake host runs it. `state` counts the stops.
+    """
+    host = recorder.host
+    assert host is not None
+    state: dict[str, Any] = {"stops": 0, "hung": True}
+    stopped = asyncio.Event()
+    real_follow = recorder.follow
+
+    async def follow(config, app, on_line, *, skip: int = 0) -> None:
+        if not state["hung"]:
+            await real_follow(config, app, on_line, skip=skip)
+            return
+        state["hung"] = False
+        host.pending.pop(app, None)
+        for line in lines:
+            on_line(line)
+        await stopped.wait()
+
+    async def stop(config, app) -> None:
+        state["stops"] += 1
+        host.finish(app, 137)
+        stopped.set()
+
+    monkeypatch.setattr(compose, "follow", follow)
+    monkeypatch.setattr(compose, "stop", stop)
+    state["release"] = stopped
+    return state
+
+
 async def test_a_hung_deploy_is_stopped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """A build that hangs held the app's deploy lock for good: no check or deploy of the app ran again."""
     from dataclasses import replace
 
     yard, recorder = _deploy_yard(tmp_path, monkeypatch)
     yard.config = replace(yard.config, deploy_seconds=0.2)
-    host = recorder.host
-    assert host is not None
-    stopped = asyncio.Event()
-
-    async def hang(config, app, on_line, *, skip: int = 0) -> None:
-        on_line("== build localhost/heldso:abc")
-        await stopped.wait()
-
-    async def stop(config, app) -> None:
-        host.finish(app, 137)
-        stopped.set()
-
-    monkeypatch.setattr(compose, "follow", hang)
-    monkeypatch.setattr(compose, "stop", stop)
+    state = _hang_the_build(monkeypatch, recorder, "== build localhost/heldso:abc")
     outcome = await asyncio.wait_for(apps.deploy(yard, "heldso"), 5)
+    assert state["stops"] == 1
     assert outcome.status == "failed"
-    assert outcome.error == "apply exited 137"
-    assert any("ran past 0.2 s (YARD_DEPLOY_SECONDS)" in line for line in yard.deploys["heldso"].lines)
+    assert outcome.error == "deploy-heldso built past 0.2 s (YARD_DEPLOY_SECONDS); Yard stopped it"
+    # The fail container is the record: it names the tried plan and keeps the plan before it.
+    assert [call["command"] for call in recorder.calls] == ["up", "fail"]
+    assert recorder.calls[1]["labels"]["error"] == outcome.error
     assert not yard.lock("heldso").locked()
 
 
@@ -1544,3 +1567,103 @@ async def test_a_disk_error_in_the_plan_is_retried(tmp_path: Path, monkeypatch: 
     full["on"] = False
     await _round(yard)
     assert [call["command"] for call in recorder.calls] == ["up"]
+
+
+async def test_a_running_deploy_container_is_bounded_after_a_restart(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """After a Yard restart the follow of a hung deploy-<name> had no limit: it held the lock, and delete got 409."""
+    from dataclasses import replace
+
+    yard, recorder = _deploy_yard(tmp_path, monkeypatch)
+    yard.config = replace(yard.config, deploy_seconds=0.2)
+    yard.caddy = FakeCaddy()
+    host = recorder.host
+    assert host is not None
+    host.record("heldso", {"revision": "a" * 40, "kind": "containerfile", "runs": "Containerfile"}, 0, running=True)
+    state = _hang_the_build(monkeypatch, recorder, "== build localhost/heldso:aaaaaaaaaaaa")
+    outcome = await asyncio.wait_for(apps.deploy(yard, "heldso"), 5)
+    assert state["stops"] == 1
+    assert outcome.status == "failed"
+    assert outcome.sha == "a" * 40
+    assert "built past 0.2 s" in outcome.error
+    assert not yard.lock("heldso").locked()
+    # The follower asks no new check: the stopped revision counts as tried.
+    assert "heldso" not in yard.wanted
+    await apps.delete(yard, "heldso")
+
+
+async def test_the_limit_counts_from_the_container_start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A deploy container that started an hour ago is past a 30-minute limit at once."""
+    from datetime import UTC, datetime, timedelta
+
+    yard, recorder = _deploy_yard(tmp_path, monkeypatch)
+    host = recorder.host
+    assert host is not None
+    host.record("heldso", {"revision": "a" * 40, "kind": "containerfile", "runs": "Containerfile"}, 0, running=True)
+    host.containers[-1]["StartedAt"] = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+    state = _hang_the_build(monkeypatch, recorder, "== build localhost/heldso:aaaaaaaaaaaa")
+    begun = time.monotonic()
+    outcome = await asyncio.wait_for(apps.deploy(yard, "heldso"), 5)
+    assert time.monotonic() - begun < 1
+    assert state["stops"] == 1
+    assert "built past 1800 s" in outcome.error
+
+
+async def test_the_limit_does_not_stop_compose_up(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Once apply.sh starts compose, a stop could leave the app half replaced: `up --wait` has its own limit."""
+    from dataclasses import replace
+
+    yard, recorder = _deploy_yard(tmp_path, monkeypatch)
+    yard.config = replace(yard.config, deploy_seconds=0.1)
+    state = _hang_the_build(monkeypatch, recorder, "== build localhost/heldso:abc", "== start localhost/heldso:abc")
+    task = asyncio.ensure_future(apps.deploy(yard, "heldso"))
+    await asyncio.sleep(0.4)
+    assert not task.done() and state["stops"] == 0
+    # compose up ends by itself.
+    assert recorder.host is not None
+    recorder.host.finish("heldso", 0)
+    state["release"].set()
+    outcome = await asyncio.wait_for(task, 5)
+    assert outcome.status == "ok" and state["stops"] == 0
+
+
+async def test_a_stop_that_hangs_still_frees_the_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A wedged Podman: the stop and the wait after it are bounded too."""
+    from dataclasses import replace
+
+    yard, recorder = _deploy_yard(tmp_path, monkeypatch)
+    yard.config = replace(yard.config, deploy_seconds=0.1)
+    _hang_the_build(monkeypatch, recorder, "== build localhost/heldso:abc")
+
+    async def wedged(config, app) -> None:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(compose, "stop", wedged)
+    monkeypatch.setattr(compose, "STOP_SECONDS", 0.2)
+    outcome = await asyncio.wait_for(apps.deploy(yard, "heldso"), 5)
+    assert outcome.status == "failed"
+    assert "did not stop in 0.2 s" in outcome.error
+    assert not yard.lock("heldso").locked()
+
+
+async def test_a_timed_out_revision_is_not_retried_and_says_why(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A build that hangs would hang on every check: the revision counts as tried, and the record says so."""
+    yard = make_yard(tmp_path, skip_deploy=False, deploy_seconds=0.2)
+    yard.store.create_app("heldso", "https://origin.cursor.com/org/app", ref="main", trigger="push")
+    clone = _clone(yard, "heldso")
+    sha = git.head(clone)
+    _connect(monkeypatch)
+
+    async def tip(*args, **kw):
+        return sha
+
+    monkeypatch.setattr(git, "remote_tip", tip)
+    monkeypatch.setattr(git, "sync", tip)
+    _host, recorder = _hosted(yard, monkeypatch)
+    _hang_the_build(monkeypatch, recorder, "== build localhost/heldso:abc")
+    await _round(yard)
+    await _round(yard)
+    await _round(yard)
+    assert [call["command"] for call in recorder.calls] == ["up", "fail"]
+    record = await status.last_deploy(yard, "heldso")
+    assert record is not None and record.status == "failed"
+    assert record.error == "deploy-heldso built past 0.2 s (YARD_DEPLOY_SECONDS); Yard stopped it"

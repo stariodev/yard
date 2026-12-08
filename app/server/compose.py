@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -116,21 +117,74 @@ async def run(
     log: list[str] | None = None,
     on_line: Callable[[str], None] | None = None,
 ) -> int:
-    """Start the deploy container, follow its log, and return its exit code.
-
-    A deploy container that runs past `config.deploy_seconds` (a build that hangs on the network) is
-    stopped: it held the app's deploy lock, so no check or deploy of the app could run again.
-    """
-    shown = on_line or (lambda _line: None)
+    """Start the deploy container, follow its log, and return its exit code. `watch` bounds the build."""
     skip = await start(config, app, command, project, labels=labels or {}, log=log or [])
-    try:
-        async with asyncio.timeout(config.deploy_seconds or None):
-            await follow(config, app, shown, skip=skip)
-            return await wait(config, app)
-    except TimeoutError:
-        shown(f"!! {deploy_container(app)} ran past {config.deploy_seconds:g} s (YARD_DEPLOY_SECONDS). Yard stops it.")
-        await stop(config, app)
+    return await watch(config, app, on_line or (lambda _line: None), skip=skip, started=time.time())
+
+
+class TimedOut(YardError):
+    """The deploy container built past `config.deploy_seconds`, and Yard stopped it."""
+
+
+# apply.sh prints one of these when the build is over and compose starts to replace containers.
+UP_LINES = ("== start ", "== revert ")
+# How long the stop of a timed-out deploy container may take: Podman's 10 s grace and room for a slow host.
+STOP_SECONDS = 60.0
+
+
+async def watch(
+    config: Config, app: str, on_line: Callable[[str], None], *, skip: int = 0, started: float | None = None
+) -> int:
+    """Follow the deploy container to its exit code.
+
+    The build may run `config.deploy_seconds` from `started` (a unix time; now when None). Past that, Yard
+    stops the container and raises TimedOut: a hung build held the app's deploy lock for good. The limit ends
+    once apply.sh starts compose: `up --wait` has its own limit, and a kill in the middle of `up` or of the
+    revert could leave the app half replaced while the record names the plan before it.
+    """
+    upping = False
+
+    def shown(line: str) -> None:
+        nonlocal upping
+        upping = upping or line.startswith(UP_LINES)
+        on_line(line)
+
+    async def to_end() -> int:
+        await follow(config, app, shown, skip=skip)
         return await wait(config, app)
+
+    task = asyncio.ensure_future(to_end())
+    try:
+        limit = config.deploy_seconds
+        if limit:
+            left = limit - (time.time() - (time.time() if started is None else started))
+            await asyncio.wait({task}, timeout=max(0.0, left))
+            if not task.done() and not upping:
+                task.cancel()
+                await asyncio.wait({task})
+                message = f"{deploy_container(app)} built past {limit:g} s (YARD_DEPLOY_SECONDS); Yard stopped it"
+                on_line(f"!! {message}")
+                await _stop(config, app, message)
+                raise TimedOut(504, "deploy_timeout", message)
+        return await task
+    finally:
+        if not task.done():
+            task.cancel()
+
+
+async def _stop(config: Config, app: str, why: str) -> None:
+    """Stop the container and wait for its end, both bounded: a wedged Podman must not keep the lock."""
+    try:
+        async with asyncio.timeout(STOP_SECONDS):
+            await stop(config, app)
+            await wait(config, app)
+    except TimeoutError:
+        raise YardError(
+            502,
+            "podman",
+            f"{why}, but it did not stop in {STOP_SECONDS:g} s",
+            help_text=f"Stop it on the host: sudo -u yard podman stop {deploy_container(app)}",
+        ) from None
 
 
 async def start(
