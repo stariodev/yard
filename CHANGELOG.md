@@ -14,6 +14,8 @@
 
 - A deploy stops when `podman ps` fails at its start (a timeout under a heavy build), and the next check tries again. Before, the failed read counted as no containers: the deploy did not see a running deploy container, ran without the plan before it, so a failed `up` had no image to revert to, and its labels dropped the record of what the app runs.
 
+- `yard app rm` answers 502 when `podman ps` fails, and keeps the app. Before, the failed read counted as no containers: the delete ran no purge, removed the record and the directory, and left the app's containers running.
+
 ## 0.14.0
 
 ### Breaking

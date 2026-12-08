@@ -79,7 +79,8 @@ async def delete(yard: Yard, name: str, *, actor: str = "") -> Removed:
         )
     app = yard.store.app(name)
     lock = yard.lock(name)
-    listed = await status.list_containers(yard)
+    # A failed read stops the delete: with no plan there is no purge, and the containers would keep running.
+    listed = podman.parse_ps(await yard.podman.run("ps", "-a", "--format", "json"))
     running = listed.get(deploy_container(name))
     # A purge in the middle of a deploy finds no plan, and the deploy then starts the containers of an app
     # that is gone. The deploy ends first; the lock keeps a new one from starting during the delete.

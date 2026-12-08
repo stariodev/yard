@@ -181,8 +181,13 @@ async def test_app_trigger_is_push_or_manual(yard):
     assert res.json()["app"]["trigger"] == "push"
 
 
-async def test_env_api(yard):
+async def test_env_api(yard, monkeypatch):
     client, token, root = yard
+
+    async def fake_run(self, *args, timeout=None):
+        return "[]"
+
+    monkeypatch.setattr(Podman, "run", fake_run)
     res = await client.post(
         "/api/v1/apps",
         json={"name": "heldso", "repo": "https://origin.cursor.com/org/heldso"},

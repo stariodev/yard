@@ -1449,3 +1449,27 @@ async def test_a_deploy_does_not_start_blind_when_podman_ps_fails(tmp_path: Path
     assert len(recorder.calls) == 1
     plan = await _plan(yard, "heldso")
     assert plan is not None and plan.revision == sha
+
+
+async def test_delete_stops_when_podman_ps_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A failed `podman ps` read as no containers: the delete found no plan, ran no purge, and removed the record."""
+    yard = make_yard(tmp_path, skip_deploy=False)
+    yard.store.create_app("db", image="postgres:17")
+    host, recorder = _hosted(yard, monkeypatch)
+    host.record("db", {"revision": "sha256:" + "a" * 64, "kind": "image"}, 0)
+    yard.caddy = FakeCaddy()
+    real_run = host.run
+
+    async def down(*args, timeout=None):
+        if args[:1] == ("ps",):
+            raise YardError(502, "podman", "podman ps -a --format json: timed out")
+        return await real_run(*args, timeout=timeout)
+
+    monkeypatch.setattr(host, "run", down)
+    with pytest.raises(YardError) as caught:
+        await apps.delete(yard, "db")
+    assert caught.value.status == 502
+    assert yard.store.app("db").name == "db"
+    monkeypatch.setattr(host, "run", real_run)
+    await apps.delete(yard, "db")
+    assert [call["command"] for call in recorder.calls] == ["purge"]
