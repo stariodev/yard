@@ -1667,3 +1667,14 @@ async def test_a_timed_out_revision_is_not_retried_and_says_why(tmp_path: Path, 
     record = await status.last_deploy(yard, "heldso")
     assert record is not None and record.status == "failed"
     assert record.error == "deploy-heldso built past 0.2 s (YARD_DEPLOY_SECONDS); Yard stopped it"
+
+
+async def test_the_delete_refusal_names_the_way_out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A hung deploy container blocks the delete: the answer names the command that stops it."""
+    yard = make_yard(tmp_path, skip_deploy=False)
+    yard.store.create_app("db", image="postgres:17")
+    host, _recorder = _hosted(yard, monkeypatch)
+    host.record("db", {"revision": "sha256:" + "a" * 64, "kind": "image"}, 0, running=True)
+    with pytest.raises(YardError) as caught:
+        await apps.delete(yard, "db")
+    assert "sudo -u yard podman stop deploy-db" in caught.value.help_text

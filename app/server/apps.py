@@ -91,7 +91,10 @@ async def delete(yard: Yard, name: str, *, actor: str = "") -> Removed:
             409,
             "deploy_running",
             f"a deploy of {name} is running",
-            help_text=f"Delete the app when it ends: yard app logs --deploy -f --app {name}",
+            help_text=(
+                f"Delete the app when it ends: yard app logs --deploy -f --app {name}."
+                f" A deploy that hangs stops on the host: sudo -u yard podman stop {deploy_container(name)}"
+            ),
         )
     async with lock:
         # The site goes first, so Caddy never dials a container that is gone.
