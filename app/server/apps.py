@@ -437,6 +437,18 @@ async def check(yard: Yard, name: str, *, cause: str = "check", actor: str = "ch
         app = yard.store.app(name)
     except YardError:
         return
+    try:
+        listed: dict[str, podman.Container] | None = podman.parse_ps(
+            await yard.podman.run("ps", "-a", "--format", "json")
+        )
+    except YardError:
+        listed = None
+    running = listed.get(deploy_container(name)) if listed is not None else None
+    if running is not None and running.running and not yard.lock(name).locked():
+        # A deploy container that no task watches (Yard restarted during it, or during its stop): follow it with
+        # the same limit, so a hung one ends instead of blocking deletes until someone deploys by hand.
+        await deploy(yard, name, cause=cause, actor=actor)
+        return
     tip = yard.tips.setdefault(name, Tip())
     try:
         tip.revision, tip.error = await _revision(yard, app), ""
@@ -446,7 +458,8 @@ async def check(yard: Yard, name: str, *, cause: str = "check", actor: str = "ch
         return
     if app.trigger != "push":
         return
-    listed = podman.parse_ps(await yard.podman.run("ps", "-a", "--format", "json"))
+    if listed is None:
+        listed = podman.parse_ps(await yard.podman.run("ps", "-a", "--format", "json"))
     moved = _moved(app, status.running_plan(app, listed), tip.revision)
     # The last try is on the deploy container too, so a restart does not retry a failed plan.
     if not moved or not _moved(app, status.tried_plan(listed, name), tip.revision):

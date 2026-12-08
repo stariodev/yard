@@ -1855,3 +1855,30 @@ async def test_a_restart_past_the_limit_reads_the_log_before_it_stops(tmp_path: 
     healthy.set()
     outcome = await asyncio.wait_for(task, 5)
     assert stops == [] and outcome.status == "ok"
+
+
+async def test_the_check_watches_a_deploy_container_that_no_task_watches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A Yard restart in the middle of a stop left a hung deploy-<name> that nothing bounded: the revision did
+    not move, so no check followed it, and every delete answered 409."""
+    from datetime import UTC, datetime, timedelta
+
+    yard, recorder = _deploy_yard(tmp_path, monkeypatch)
+    yard.store.update_app("heldso", trigger="manual")
+    yard.caddy = FakeCaddy()
+    host = recorder.host
+    assert host is not None
+    host.record("heldso", {"revision": "a" * 40, "kind": "containerfile", "runs": "Containerfile"}, 0, running=True)
+    host.containers[-1]["StartedAt"] = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+    state = _hang_the_build(monkeypatch, recorder, "== build localhost/heldso:aaaaaaaaaaaa")
+
+    async def logs(config, app) -> str:
+        return "== build localhost/heldso:aaaaaaaaaaaa"
+
+    monkeypatch.setattr(compose, "logs", logs)
+    await asyncio.wait_for(_round(yard), 5)
+    assert state["stops"] == 1
+    record = await status.last_deploy(yard, "heldso")
+    assert record is not None and "built past 1800 s" in record.error
+    await apps.delete(yard, "heldso")
