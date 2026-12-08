@@ -456,6 +456,26 @@ def check_repo(yard: Yard, repo: str, actor: str) -> None:
     want(yard, names, "push", actor)
 
 
+def want_installations(yard: Yard, forge: Forge) -> None:
+    """The webhook path: refresh the forge's installations. An Origin delivery carries no signature, so a burst
+    of deliveries costs one refresh, and one more after it when a delivery came in while it ran.
+    A forge with no app has nothing to refresh."""
+    if not forge.app_id:
+        return
+    yard.installs_wanted.add(forge.name)
+    if forge.name not in yard.installing:
+        yard.installing[forge.name] = yard.spawn(_refresh_wanted(yard, forge))
+
+
+async def _refresh_wanted(yard: Yard, forge: Forge) -> None:
+    try:
+        while forge.name in yard.installs_wanted:
+            yard.installs_wanted.discard(forge.name)
+            await refresh_installations(yard, forge)
+    finally:
+        yard.installing.pop(forge.name, None)
+
+
 async def refresh_installations(yard: Yard, forge: Forge) -> str:
     """Ask the forge for the app's installations and save them. Returns the error text, "" when it answered."""
     try:

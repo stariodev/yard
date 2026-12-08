@@ -84,6 +84,9 @@ class Yard:
         # The apps the check worker should check, with the cause and actor of the request.
         self.wanted: dict[str, tuple[str, str]] = {}
         self.checking: dict[str, asyncio.Task] = {}
+        # The forges whose installations a webhook asked for, and the refresh that runs for each.
+        self.installs_wanted: set[str] = set()
+        self.installing: dict[str, asyncio.Task] = {}
         self.wake = asyncio.Event()
         self.tasks: list[asyncio.Task[None]] = []
         self.stario: StarioApp | None = None

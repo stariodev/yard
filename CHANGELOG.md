@@ -10,6 +10,8 @@
 
 - The CLI prints `the Yard API at <url> did not answer` when the server closes the connection before or during its answer, as Yard does when it restarts. Before, that was a Python traceback (`RemoteDisconnected`, `IncompleteRead`). `yard app deploy --app yard` now prints `The log stream ended before the deploy did` when the deploy replaces the server that streams its log, and `yard logs -f` and `yard events -f` say that the stream ended.
 
+- An installation delivery to `/hooks/origin`, which carries no signature, asks the forge for its installations at most once at a time, plus once more when deliveries came in during that call. Before, each delivery queued one more forge API call, so anyone could queue calls without bound. A forge with no app id (a host that never set up Origin) makes no call for it at all; before, such a delivery wrote an Origin key and called api.cursor.com.
+
 ## 0.14.0
 
 ### Breaking

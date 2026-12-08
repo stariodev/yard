@@ -483,7 +483,7 @@ class HooksPage:
             apps.check_repo(self.yard, repo, f"webhook:{forge.name}")
         elif action == "installation":
             _hook_received(self.yard.config, forge, "", event, c)
-            c.app.create_task(apps.refresh_installations(self.yard, forge))
+            apps.want_installations(self.yard, forge)
         w.empty(204)
 
 

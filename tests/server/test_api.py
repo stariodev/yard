@@ -488,7 +488,7 @@ async def test_github_hook(yard, monkeypatch):
     secret = "w" * 64
     state = root / "apps" / "yard" / "data" / "github" / "state.json"
     state.parent.mkdir(parents=True, exist_ok=True)
-    state.write_text(json.dumps({"webhook_secret": secret}))
+    state.write_text(json.dumps({"app_id": "1", "webhook_secret": secret}))
 
     seen: list[str] = []
 
@@ -1141,3 +1141,45 @@ async def test_logs_and_events_share_the_lines_limit(yard):
         res = await client.get(path, headers=auth(token))
         assert res.status_code == 400
         assert res.json()["error"]["code"] == "bad_lines"
+
+
+async def test_origin_installation_deliveries_share_one_refresh(yard, monkeypatch):
+    """/hooks/origin has no signature. Each installation delivery asked the forge API again, one after another,
+    so anyone could queue forge calls without bound. A burst now costs one refresh and one more after it."""
+    client, _token, _root = yard
+    monkeypatch.setattr(Origin, "app_id", property(lambda self: "app_1"))
+    gate = asyncio.Event()
+    calls = []
+
+    async def slow_find(self):
+        calls.append(1)
+        await gate.wait()
+        return []
+
+    monkeypatch.setattr(Origin, "find_installations", slow_find)
+    body = json.dumps({"event": {"type": "installation.created", "payload": {}}})
+    assert (await client.post("/hooks/origin", content=body)).status_code == 204
+    while not calls:
+        await asyncio.sleep(0.01)
+    # The first refresh runs: the deliveries during it ask for one more.
+    for _ in range(20):
+        assert (await client.post("/hooks/origin", content=body)).status_code == 204
+    gate.set()
+    await client.drain_tasks()
+    assert len(calls) == 2
+
+
+async def test_an_origin_installation_delivery_without_an_app_asks_nothing(yard, monkeypatch):
+    """A host that never set up Origin makes no forge call (and writes no key) for an unsigned delivery."""
+    client, _token, root = yard
+    calls = []
+
+    async def find(self):
+        calls.append(1)
+        return []
+
+    monkeypatch.setattr(Origin, "find_installations", find)
+    body = json.dumps({"event": {"type": "installation.created", "payload": {}}})
+    assert (await client.post("/hooks/origin", content=body)).status_code == 204
+    await client.drain_tasks()
+    assert calls == []
