@@ -160,14 +160,17 @@ async def _deploy(yard: Yard, job: Job) -> Record:
     target = Deployed()
     try:
         project = await _prepare(yard, app, job, before, target)
-    except YardError as exc:
+    except Exception as exc:
         # The apply never runs. The deploy container still records this deploy: its log is the lines above.
-        job.push(f"!! {exc}")
+        # A repo file can trip a detector with a plain error; that fails this plan the same way, so the
+        # check does not try the same revision again.
+        error = str(exc) if isinstance(exc, YardError) else f"{type(exc).__name__}: {exc}"
+        job.push(f"!! {error}")
         try:
-            await compose.run(config, name, "fail", None, labels=_labels(job, target, before, str(exc)), log=job.lines)
+            await compose.run(config, name, "fail", None, labels=_labels(job, target, before, error), log=job.lines)
         except YardError as failed:
             log.warning("deploy record %s: %s", name, failed.message)
-            return _memory_record(job, "failed", str(exc))
+            return _memory_record(job, "failed", error)
         return await _read_record(yard, job)
     labels = _labels(job, target, before)
     await compose.run(config, name, "up", project, labels=labels, log=job.lines, on_line=job.push)

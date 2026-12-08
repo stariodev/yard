@@ -1343,3 +1343,34 @@ async def test_a_deploy_request_joins_the_running_deploy(tmp_path: Path, monkeyp
     assert outcome.image == "localhost/heldso:bbbbbbbbbbbb"
     assert "== the running deploy" in yard.deploys["heldso"].lines
     assert not recorder.calls
+
+
+async def test_a_crash_in_the_plan_is_recorded_and_not_retried(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A repo file that trips a detector with a plain exception still leaves the fail record; the tip is not retried."""
+    yard = make_yard(tmp_path, skip_deploy=False)
+    yard.store.create_app("heldso", "https://origin.cursor.com/org/app", ref="main", trigger="push")
+    clone = _clone(yard, "heldso")
+    (clone / "Containerfile").unlink()
+    # A TOML string where the detectors read a table.
+    (clone / "pyproject.toml").write_text('project = "broken"\n')
+    (clone / "uv.lock").write_text("version = 1\n")
+    tip_sha = git.head(clone)
+    _connect(monkeypatch)
+    syncs = []
+
+    async def fake_tip(_c, url, ref, token=""):
+        return tip_sha
+
+    async def fake_sync(_c, url, ref, token=""):
+        syncs.append(ref)
+        return tip_sha
+
+    monkeypatch.setattr(git, "remote_tip", fake_tip)
+    monkeypatch.setattr(git, "sync", fake_sync)
+    _host, recorder = _hosted(yard, monkeypatch)
+    await _round(yard)
+    assert [call["command"] for call in recorder.calls] == ["fail"]
+    assert recorder.calls[0]["labels"]["revision"] == tip_sha
+    assert recorder.calls[0]["labels"]["error"]
+    await _round(yard)
+    assert len(syncs) == 1

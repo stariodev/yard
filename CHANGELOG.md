@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- A repo file that trips a detector with a plain error (a TOML string where a table belongs, a binary `.go` file) fails the deploy like any other plan error. Before, it left no deploy record, so `yard app deploy` showed the previous deploy and each check fetched and tried the same commit again.
+
 ## 0.14.0
 
 ### Breaking
