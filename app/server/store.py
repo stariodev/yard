@@ -101,12 +101,24 @@ class Config:
             boot=boot,
             remote=remote,
             check_seconds=float(os.environ.get("YARD_CHECK_SECONDS", "300")),
-            deploy_seconds=float(os.environ.get("YARD_DEPLOY_SECONDS", "1800")),
+            deploy_seconds=_seconds("YARD_DEPLOY_SECONDS", "1800"),
             prune_days=int(os.environ.get("YARD_PRUNE_DAYS", "7")),
             journal_dir=Path(os.environ.get("YARD_JOURNAL_DIR", "/var/log/journal")),
             journalctl_bin=os.environ.get("YARD_JOURNALCTL_BIN", "journalctl"),
             journal_socket=Path(os.environ.get("YARD_JOURNAL_SOCKET", "/run/systemd/journal/socket")),
         )
+
+
+def _seconds(name: str, default: str) -> float:
+    """A duration setting: 0 or more seconds. A bad value stops Yard at start, not each deploy later."""
+    raw = os.environ.get(name, default)
+    try:
+        value = float(raw)
+    except ValueError:
+        value = -1.0
+    if not value >= 0:
+        raise ValueError(f"{name}={raw!r}: give 0 or more seconds (0 means no limit)")
+    return value
 
 
 def token_hash(plain: str) -> str:

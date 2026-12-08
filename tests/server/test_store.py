@@ -163,3 +163,22 @@ def test_repo_less_app_has_no_ref(tmp_path: Path):
     # Setting a repo fills ref with main.
     app = store.update_app("db", repo="https://github.com/org/db")
     assert app.ref == "main"
+
+
+@pytest.mark.parametrize("value", ["-1", "nan", "soon"])
+def test_a_bad_deploy_limit_stops_the_start(monkeypatch: pytest.MonkeyPatch, value: str):
+    """A negative limit timed out every deploy at once; Yard now refuses to start with it."""
+    from app.server.store import Config
+
+    monkeypatch.setenv("YARD_DEPLOY_SECONDS", value)
+    with pytest.raises(ValueError, match="YARD_DEPLOY_SECONDS"):
+        Config.from_env()
+
+
+def test_the_deploy_limit_reads_from_the_env(monkeypatch: pytest.MonkeyPatch):
+    from app.server.store import Config
+
+    monkeypatch.setenv("YARD_DEPLOY_SECONDS", "0")
+    assert Config.from_env().deploy_seconds == 0
+    monkeypatch.delenv("YARD_DEPLOY_SECONDS")
+    assert Config.from_env().deploy_seconds == 1800
