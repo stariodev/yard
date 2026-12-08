@@ -198,6 +198,10 @@ async def _deploy(yard: Yard, job: Job) -> Record:
         # check does not try the same revision again. An OSError (a full disk) is the host, not the repo:
         # it leaves no record, so the next check tries again.
         if isinstance(exc, OSError):
+            # The retry must not hide the cause: the server log and the source row of the doctor show it.
+            error = f"the deploy stopped before the apply, and the next check tries again: {exc}"
+            log.warning("%s deploy: %s", name, error)
+            yard.tips.setdefault(name, Tip()).error = error
             raise
         error = str(exc) if isinstance(exc, YardError) else f"{type(exc).__name__}: {exc}"
         job.push(f"!! {error}")

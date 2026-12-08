@@ -1882,3 +1882,40 @@ async def test_the_check_watches_a_deploy_container_that_no_task_watches(
     record = await status.last_deploy(yard, "heldso")
     assert record is not None and "built past 1800 s" in record.error
     await apps.delete(yard, "heldso")
+
+
+async def test_an_oserror_in_the_plan_is_retried_and_shown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    """A repo that commits a directory named Containerfile retried on every check, with no record, no tip error,
+    and nothing in the server log."""
+    yard = make_yard(tmp_path, skip_deploy=False)
+    yard.store.create_app("heldso", "https://origin.cursor.com/org/app", ref="main", trigger="push")
+    clone = _clone(yard, "heldso")
+    sha = git.head(clone)
+    _connect(monkeypatch)
+    syncs = []
+
+    async def tip(*args, **kw):
+        return sha
+
+    async def sync(*args, **kw):
+        syncs.append(1)
+        return sha
+
+    monkeypatch.setattr(git, "remote_tip", tip)
+    monkeypatch.setattr(git, "sync", sync)
+    _host, recorder = _hosted(yard, monkeypatch)
+
+    def plan(*args, **kw):
+        raise IsADirectoryError(21, "Is a directory", str(clone / "Containerfile"))
+
+    monkeypatch.setattr(apps, "_plan", plan)
+    caplog.set_level("WARNING", logger="yard")
+    for round_ in range(1, 4):
+        caplog.clear()
+        await _round(yard)
+        assert len(syncs) == round_
+        assert "Is a directory" in yard.tips["heldso"].error
+        assert any("Is a directory" in record.getMessage() for record in caplog.records)
+    assert recorder.calls == []
