@@ -1374,3 +1374,47 @@ async def test_a_crash_in_the_plan_is_recorded_and_not_retried(tmp_path: Path, m
     assert recorder.calls[0]["labels"]["error"]
     await _round(yard)
     assert len(syncs) == 1
+
+
+async def test_delete_refuses_while_a_deploy_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A delete during a deploy found no plan to purge, and the deploy then started the containers of a gone app."""
+    yard, recorder = _deploy_yard(tmp_path, monkeypatch)
+    yard.caddy = FakeCaddy()
+    entered, release = asyncio.Event(), asyncio.Event()
+    follow = compose.follow
+
+    async def gated(*args, **kw):
+        entered.set()
+        await release.wait()
+        await follow(*args, **kw)
+
+    monkeypatch.setattr(compose, "follow", gated)
+    job = apps.start_deploy(yard, "heldso")
+    await entered.wait()
+    with pytest.raises(YardError) as caught:
+        await apps.delete(yard, "heldso")
+    assert caught.value.status == 409
+    assert yard.store.app("heldso").name == "heldso"
+    release.set()
+    while job.status == "running":
+        await asyncio.sleep(0.01)
+    assert job.status == "ok"
+    await apps.delete(yard, "heldso")
+    assert [call["command"] for call in recorder.calls] == ["up", "purge"]
+    assert yard.store.list_apps() == []
+
+
+async def test_delete_refuses_while_a_deploy_container_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """After a Yard restart no lock is held, but the running deploy container still is the deploy."""
+    yard = make_yard(tmp_path, skip_deploy=False)
+    yard.store.create_app("db", image="postgres:17")
+    host, recorder = _hosted(yard, monkeypatch)
+    host.record("db", {"revision": "sha256:" + "a" * 64, "kind": "image"}, 0, running=True)
+    yard.caddy = FakeCaddy()
+    with pytest.raises(YardError) as caught:
+        await apps.delete(yard, "db")
+    assert caught.value.status == 409
+    assert not recorder.calls
+    host.finish("db", 0)
+    await apps.delete(yard, "db")
+    assert [call["command"] for call in recorder.calls] == ["purge"]

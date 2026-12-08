@@ -78,21 +78,34 @@ async def delete(yard: Yard, name: str, *, actor: str = "") -> Removed:
             help_text="To stop Yard, run: sudo -u yard podman stop yard-app-1 on the host.",
         )
     app = yard.store.app(name)
-    # The site goes first, so Caddy never dials a container that is gone.
-    removed = Removed(name, hosts=await sites.list_hosts(yard, name))
-    removed.caddy_error = await sites.remove_site(yard, name, actor=actor)
+    lock = yard.lock(name)
+    listed = await status.list_containers(yard)
+    running = listed.get(deploy_container(name))
+    # A purge in the middle of a deploy finds no plan, and the deploy then starts the containers of an app
+    # that is gone. The deploy ends first; the lock keeps a new one from starting during the delete.
+    if lock.locked() or (running is not None and running.running):
+        raise YardError(
+            409,
+            "deploy_running",
+            f"a deploy of {name} is running",
+            help_text=f"Delete the app when it ends: yard app logs --deploy -f --app {name}",
+        )
+    async with lock:
+        # The site goes first, so Caddy never dials a container that is gone.
+        removed = Removed(name, hosts=await sites.list_hosts(yard, name))
+        removed.caddy_error = await sites.remove_site(yard, name, actor=actor)
 
-    project = compose.saved_project(yard.config, app, await status.get_plan(yard, app))
-    if project is not None:
-        try:
-            await compose.run(yard.config, name, "purge", project)
-        except Exception as exc:
-            log.warning("purge %s: %s", name, exc)
+        project = compose.saved_project(yard.config, app, status.running_plan(app, listed))
+        if project is not None:
+            try:
+                await compose.run(yard.config, name, "purge", project)
+            except Exception as exc:
+                log.warning("purge %s: %s", name, exc)
 
-    yard.store.delete_app(name)
-    directory = yard.config.app_dir(name)
-    if directory.exists():
-        shutil.rmtree(directory)
+        yard.store.delete_app(name)
+        directory = yard.config.app_dir(name)
+        if directory.exists():
+            shutil.rmtree(directory)
     journal.send(yard.config, "app.delete", f"app {name} deleted", app=name, actor=actor)
     return removed
 
