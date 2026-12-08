@@ -426,10 +426,13 @@ def atomic_write(path: Path, text: str, mode: int = 0o600) -> None:
     so an env file or a key is never readable by others, not even for a moment or after a crash."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode & 0o600)
+    # A stale tmp file, or a symlink planted there, goes first; O_EXCL and O_NOFOLLOW (where the platform has
+    # it) refuse one that comes back, so the text never lands in a file the link points at.
+    tmp.unlink(missing_ok=True)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), mode & 0o600)
     try:
         with os.fdopen(fd, "w") as handle:
-            # A stale tmp file keeps its old mode through O_CREAT, and the umask narrows a new one.
+            # The umask narrows a new file: set the exact mode before the first byte.
             os.fchmod(handle.fileno(), mode)
             handle.write(text)
         tmp.replace(path)

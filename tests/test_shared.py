@@ -398,3 +398,18 @@ def test_atomic_write_keeps_the_given_mode(tmp_path: Path):
     atomic_write(tmp_path / "env", "A=1\n")
     assert stat.S_IMODE((tmp_path / "env").stat().st_mode) == 0o600
     assert (tmp_path / "env").read_text() == "A=1\n"
+
+
+def test_atomic_write_does_not_follow_a_planted_tmp_symlink(tmp_path: Path):
+    """A symlink at <name>.tmp sent the secret into the file it pointed at."""
+    victim = tmp_path / "victim"
+    victim.write_text("original\n")
+    victim.chmod(0o644)
+    folder = tmp_path / "app"
+    folder.mkdir()
+    (folder / "env.tmp").symlink_to(victim)
+    atomic_write(folder / "env", "SECRET=1\n")
+    assert victim.read_text() == "original\n"
+    assert stat.S_IMODE(victim.stat().st_mode) == 0o644
+    assert (folder / "env").read_text() == "SECRET=1\n"
+    assert not (folder / "env").is_symlink()
