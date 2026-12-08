@@ -1473,3 +1473,16 @@ async def test_delete_stops_when_podman_ps_fails(tmp_path: Path, monkeypatch: py
     monkeypatch.setattr(host, "run", real_run)
     await apps.delete(yard, "db")
     assert [call["command"] for call in recorder.calls] == ["purge"]
+
+
+async def test_delete_reports_a_failed_purge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A purge that exits non-zero leaves the containers up. The delete went on and said nothing."""
+    yard = make_yard(tmp_path, skip_deploy=False)
+    yard.store.create_app("db", image="postgres:17")
+    host, recorder = _hosted(yard, monkeypatch, _Apply(code=1, text="Error: no such network\n"))
+    host.record("db", {"revision": "sha256:" + "a" * 64, "kind": "image"}, 0)
+    yard.caddy = FakeCaddy()
+    removed = await apps.delete(yard, "db")
+    assert [call["command"] for call in recorder.calls] == ["purge"]
+    assert removed.purge_error == "the purge exited 1; read why: yard logs deploy-db"
+    assert yard.store.list_apps() == []

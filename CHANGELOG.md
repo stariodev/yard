@@ -16,6 +16,8 @@
 
 - `yard app rm` answers 502 when `podman ps` fails, and keeps the app. Before, the failed read counted as no containers: the delete ran no purge, removed the record and the directory, and left the app's containers running.
 
+- `DELETE /api/v1/apps/{name}` answers `purge_error` when the purge of the app's containers fails or exits non-zero, and `yard app rm` prints it, says how to list the containers that may still run, and exits 1. Before, the delete logged the failure on the server and answered as if the containers were gone. The app record is still removed, so a broken compose file cannot make an app undeletable.
+
 ## 0.14.0
 
 ### Breaking

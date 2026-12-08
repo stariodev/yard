@@ -747,6 +747,8 @@ class AppsPage:
         body: dict[str, Any] = {"name": removed.name, "hosts": removed.hosts}
         if removed.caddy_error:
             body["caddy_error"] = removed.caddy_error
+        if removed.purge_error:
+            body["purge_error"] = removed.purge_error
         w.json(cast(JsonValue, body))
 
     async def app_deploy(self, c: Context, w: Writer) -> None:

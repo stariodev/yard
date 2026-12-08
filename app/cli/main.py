@@ -520,6 +520,14 @@ def _cmd_app_rm(args: argparse.Namespace) -> None:
     error = str(data.get("caddy_error") or "")
     if error:
         print(f"Caddy did not load the config without the site: {error}\nCheck with: yard status --full")
+    purge = str(data.get("purge_error") or "")
+    if purge:
+        print(f"The containers of {name} may still run: {purge}", file=sys.stderr)
+        print(
+            f"List them on the host: sudo -u yard podman ps -a --filter label=com.docker.compose.project={name}",
+            file=sys.stderr,
+        )
+        raise SystemExit(1)
 
 
 def _rm_preview(session: client.Client, name: str) -> None:

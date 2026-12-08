@@ -2241,3 +2241,15 @@ def test_a_deploy_of_yard_that_drops_the_stream_says_so(monkeypatch: pytest.Monk
     out = capsys.readouterr().out
     assert "== build localhost/yard:abc" in out
     assert "The log stream ended before the deploy did. Check: yard app status --app yard" in out
+
+
+def test_app_rm_warns_when_the_purge_failed(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture):
+    deleted = {"name": "db", "hosts": [], "purge_error": "the purge exited 1; read why: yard logs deploy-db"}
+    _fake_api(monkeypatch, lambda *a, **k: (200, json.dumps(deleted)))
+    with pytest.raises(SystemExit) as caught:
+        main(["app", "rm", "--app", "db", "--yes"])
+    assert caught.value.code == 1
+    captured = capsys.readouterr()
+    assert captured.out == "removed db\n"
+    assert "The containers of db may still run: the purge exited 1; read why: yard logs deploy-db" in captured.err
+    assert "label=com.docker.compose.project=db" in captured.err

@@ -62,11 +62,13 @@ def _journal_app(yard: Yard, event: str, app: App, actor: str) -> None:
 
 @dataclass(slots=True)
 class Removed:
-    """What a delete did. caddy_error is set when Caddy refused the load without the site file."""
+    """What a delete did. caddy_error is set when Caddy refused the load without the site file;
+    purge_error when the purge failed, so the app's containers may still run."""
 
     name: str
     hosts: list[str] = field(default_factory=list)
     caddy_error: str = ""
+    purge_error: str = ""
 
 
 async def delete(yard: Yard, name: str, *, actor: str = "") -> Removed:
@@ -98,10 +100,16 @@ async def delete(yard: Yard, name: str, *, actor: str = "") -> Removed:
 
         project = compose.saved_project(yard.config, app, status.running_plan(app, listed))
         if project is not None:
+            # A purge that fails does not keep the app: a broken compose file would make it undeletable.
+            # The answer says so, with the container whose log tells why.
             try:
-                await compose.run(yard.config, name, "purge", project)
+                code = await compose.run(yard.config, name, "purge", project)
             except Exception as exc:
                 log.warning("purge %s: %s", name, exc)
+                removed.purge_error = exc.message if isinstance(exc, YardError) else str(exc)
+            else:
+                if code:
+                    removed.purge_error = f"the purge exited {code}; read why: yard logs {deploy_container(name)}"
 
         yard.store.delete_app(name)
         directory = yard.config.app_dir(name)
