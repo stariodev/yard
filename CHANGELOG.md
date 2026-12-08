@@ -25,9 +25,10 @@
 
 - `yard app new --caddy HOST` writes no site when the deploy stream ends without an outcome (a Yard restart during the first deploy). It says so, names `yard caddy edit`, prints the site text to paste there (also after a failed first deploy), and exits 1. Before, it wrote the default site for a deploy that might still fail.
 
-- A ref that starts with `-`, or holds `:` or a control character, gets a 400 `bad_ref`, and `git fetch` takes the full `refs/heads/<ref>`. Before, `git fetch --depth 1 origin <ref>` read a ref like `--upload-pack=<program>` or `--depth=1` as an option. An image name part must start with a letter or a digit.
+- A ref that starts with `-`, or holds `:` or a control character, gets a 400 `bad_ref` when a request sets it. `git fetch` and `git ls-remote` pass `--end-of-options` before the remote, so a stored ref like `--upload-pack=<program>` or `--depth=1` is never read as an option. A ref still names a branch, a tag, or a full commit sha.
+- The check reads the tip of a tag (peeled to its commit) and takes a full sha as its own tip. Before, only a branch had a tip: an app pinned to a tag or a sha deployed again on every check.
 
-- A branch deleted on the remote is a check error (`branch <ref> is not on <repo>`, in the `source <app>` row of `yard status --full`). The check starts no deploy, and the record of the last good deploy stays. Before, the empty tip read as a moved revision: one failed deploy replaced the good record, and an app with an explicit `runs` got a new fail container on every check.
+- A branch deleted on the remote is a check error (`<ref> is not a branch or a tag on <repo>`, in the `source <app>` row of `yard status --full`). The check starts no deploy, and the record of the last good deploy stays. Before, the empty tip read as a moved revision: one failed deploy replaced the good record, and an app with an explicit `runs` got a new fail container on every check.
 
 ## 0.14.0
 

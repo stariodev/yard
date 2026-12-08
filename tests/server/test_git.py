@@ -128,7 +128,8 @@ def test_head_is_empty_without_a_clone(tmp_path):
 
 async def test_an_option_like_ref_is_never_an_option(tmp_path):
     """`git fetch --depth 1 origin <ref>` read a ref that starts with - as an option: --upload-pack ran a
-    program on a local remote, and --depth=1 fetched the default branch. The ref is now refs/heads/<ref>."""
+    program on a local remote, and --depth=1 fetched the default branch. --end-of-options stops that, even for a
+    stored ref that check_ref would refuse now."""
     remote = _remote(tmp_path)
     marker = tmp_path / "ran"
     script = tmp_path / "pack.sh"
@@ -139,3 +140,41 @@ async def test_an_option_like_ref_is_never_an_option(tmp_path):
     assert not marker.exists()
     with pytest.raises(YardError):
         await git.sync(tmp_path / "other", str(remote), "--depth=1")
+
+
+def _tagged(tmp_path: Path) -> tuple[Path, str, str]:
+    """A remote with a lightweight tag v1 and an annotated tag v2 on the first commit, then a second commit."""
+    remote = _remote(tmp_path)
+    work = tmp_path / "work-remote"
+    first = _out(work, "rev-parse", "HEAD")
+    _git(work, "tag", "v1")
+    _git(work, "tag", "-a", "v2", "-m", "v2")
+    _commit(work, "readme.txt", "two\n")
+    _git(work, "push", str(remote), "main", "v1", "v2")
+    return remote, first, _out(work, "rev-parse", "HEAD")
+
+
+async def test_sync_takes_a_branch_a_tag_and_a_full_sha(tmp_path):
+    """0.14.0 synced a tag or a full sha too; an app pinned to one must keep deploying."""
+    remote, first, second = _tagged(tmp_path)
+    assert await git.sync(tmp_path / "a", str(remote), "main") == second
+    assert await git.sync(tmp_path / "b", str(remote), "v1") == first
+    assert await git.sync(tmp_path / "c", str(remote), "v2") == first
+    assert await git.sync(tmp_path / "d", str(remote), first) == first
+
+
+async def test_remote_tip_resolves_a_branch_a_tag_and_a_full_sha(tmp_path):
+    """remote_tip read refs/heads only: a tag or a sha had no tip, so each check saw a change, or an error."""
+    remote, first, second = _tagged(tmp_path)
+    assert await git.remote_tip(None, str(remote), "main") == second
+    assert await git.remote_tip(None, str(remote), "v1") == first
+    # An annotated tag peels to its commit, the revision a sync deploys.
+    assert await git.remote_tip(None, str(remote), "v2") == first
+    assert await git.remote_tip(None, str(remote), first) == first
+    assert await git.remote_tip(None, str(remote), "gone") == ""
+    assert await git.remote_tip(None, str(remote), "--upload-pack=x") == ""
+    # A moved tag moves the tip.
+    work = tmp_path / "work-remote"
+    _git(work, "tag", "-f", "v1", second)
+    _git(work, "push", "-f", str(remote), "v1")
+    assert await git.remote_tip(None, str(remote), "v1") == second

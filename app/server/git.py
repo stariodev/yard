@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -52,23 +53,32 @@ async def sync(clone: Path, url: str, ref: str, token: str = "") -> str:
         await git("init", cwd=clone)
         await git("remote", "add", "origin", url, cwd=clone)
     await git("remote", "set-url", "origin", url, cwd=clone)
-    # The full ref name never starts with -, so git cannot read it as an option, whatever the record holds.
-    await git("fetch", "--depth", "1", "origin", f"refs/heads/{ref}", cwd=clone, token=token)
+    # The ref names a branch, a tag, or a full commit sha. --end-of-options (git 2.24; the Yard image ships
+    # Debian trixie's 2.47) keeps a stored ref such as --upload-pack=... from reading as an option.
+    await git("fetch", "--depth", "1", "--end-of-options", "origin", ref, cwd=clone, token=token)
     await git("reset", "--hard", "FETCH_HEAD", cwd=clone)
     await git("clean", "-ffdx", cwd=clone)
     return await git("rev-parse", "HEAD", cwd=clone)
 
 
 async def remote_tip(clone: Path | None, url: str, ref: str, token: str = "") -> str:
-    """The remote sha for a branch. Empty when the branch is not on the remote."""
+    """The remote commit for a ref: a branch, else a tag (peeled to its commit). A full sha is its own tip.
+
+    Empty when the ref is on the remote as neither.
+    """
+    if _FULL_SHA.fullmatch(ref):
+        return ref
     cwd = clone if clone is not None and (clone / ".git").exists() else None
-    text = await git("ls-remote", url, f"refs/heads/{ref}", cwd=cwd, token=token)
-    want = f"refs/heads/{ref}"
+    branch, tag, peeled = f"refs/heads/{ref}", f"refs/tags/{ref}", f"refs/tags/{ref}^{{}}"
+    text = await git("ls-remote", "--end-of-options", url, branch, tag, peeled, cwd=cwd, token=token)
+    found: dict[str, str] = {}
     for line in text.splitlines():
         sha, _, name = line.partition("\t")
-        if name.strip() == want:
-            return sha.strip()
-    return ""
+        found[name.strip()] = sha.strip()
+    return found.get(branch) or found.get(peeled) or found.get(tag) or ""
+
+
+_FULL_SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 
 def head(clone: Path) -> str:

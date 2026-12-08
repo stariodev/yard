@@ -1711,4 +1711,83 @@ async def test_a_branch_gone_from_the_remote_is_a_check_error(
     assert [call["command"] for call in recorder.calls] == ["up"]
     record = await status.last_deploy(yard, "heldso")
     assert record is not None and record.status == "ok" and record.sha == sha
-    assert yard.tips["heldso"].error == "branch main is not on https://origin.cursor.com/org/app"
+    assert yard.tips["heldso"].error == "main is not a branch or a tag on https://origin.cursor.com/org/app"
+
+
+def _pinned_remote(tmp_path: Path) -> tuple[Path, Path, str]:
+    """A real bare remote: main with a Containerfile, tag v1 on its first commit. Returns (remote, work, sha)."""
+    env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Yard",
+        "GIT_AUTHOR_EMAIL": "yard@example.com",
+        "GIT_COMMITTER_NAME": "Yard",
+        "GIT_COMMITTER_EMAIL": "yard@example.com",
+    }
+    work, remote = tmp_path / "work", tmp_path / "remote.git"
+    work.mkdir()
+
+    def run(*args: str, cwd: Path = work) -> str:
+        return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True, env=env).stdout
+
+    run("init", "-b", "main")
+    (work / "Containerfile").write_text("FROM scratch\n")
+    run("add", ".")
+    run("commit", "-m", "one")
+    run("tag", "v1")
+    run("init", "--bare", str(remote), cwd=tmp_path)
+    run("push", str(remote), "main", "v1")
+    return remote, work, run("rev-parse", "HEAD").strip()
+
+
+@pytest.mark.parametrize("pin", ["v1", "sha"])
+async def test_an_app_on_a_tag_or_a_sha_checks_clean(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pin: str):
+    """A tag or a full sha has a tip: no check error, no deploy on every check, and a manual deploy works."""
+    remote, _work, sha = _pinned_remote(tmp_path)
+    yard = make_yard(tmp_path / "yard", skip_deploy=False)
+    ref = sha if pin == "sha" else pin
+    yard.store.create_app("heldso", "https://origin.cursor.com/org/app", ref=ref, trigger="push")
+    _connect(monkeypatch)
+    monkeypatch.setattr(apps, "clone_url", lambda repo: str(remote))
+    _host, recorder = _hosted(yard, monkeypatch)
+    for _ in range(3):
+        await _round(yard)
+    assert yard.tips["heldso"].error == ""
+    assert yard.tips["heldso"].revision == sha
+    assert [call["command"] for call in recorder.calls] == ["up"]
+    assert recorder.calls[0]["labels"]["revision"] == sha
+    outcome = await apps.deploy(yard, "heldso")
+    assert outcome.status == "ok" and outcome.sha == sha
+
+
+async def test_a_moved_tag_deploys_the_new_commit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    remote, work, sha = _pinned_remote(tmp_path)
+    yard = make_yard(tmp_path / "yard", skip_deploy=False)
+    yard.store.create_app("heldso", "https://origin.cursor.com/org/app", ref="v1", trigger="push")
+    _connect(monkeypatch)
+    monkeypatch.setattr(apps, "clone_url", lambda repo: str(remote))
+    _host, recorder = _hosted(yard, monkeypatch)
+    await _round(yard)
+    env = {**os.environ, "GIT_COMMITTER_NAME": "Y", "GIT_COMMITTER_EMAIL": "y@e", "GIT_AUTHOR_NAME": "Y"}
+    env["GIT_AUTHOR_EMAIL"] = "y@e"
+    (work / "readme.txt").write_text("two\n")
+    for args in (["add", "."], ["commit", "-m", "two"], ["tag", "-f", "v1"], ["push", "-f", str(remote), "v1"]):
+        subprocess.run(["git", *args], cwd=work, check=True, capture_output=True, env=env)
+    newer = subprocess.run(["git", "rev-parse", "HEAD"], cwd=work, capture_output=True, text=True).stdout.strip()
+    await _round(yard)
+    await _round(yard)
+    assert [call["labels"]["revision"] for call in recorder.calls] == [sha, newer]
+
+
+async def test_a_deleted_branch_is_a_check_error_with_real_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    remote, work, sha = _pinned_remote(tmp_path)
+    yard = make_yard(tmp_path / "yard", skip_deploy=False)
+    yard.store.create_app("heldso", "https://origin.cursor.com/org/app", ref="main", trigger="push")
+    _connect(monkeypatch)
+    monkeypatch.setattr(apps, "clone_url", lambda repo: str(remote))
+    _host, recorder = _hosted(yard, monkeypatch)
+    await _round(yard)
+    subprocess.run(["git", "-C", str(remote), "update-ref", "-d", "refs/heads/main"], check=True, capture_output=True)
+    await _round(yard)
+    await _round(yard)
+    assert [call["command"] for call in recorder.calls] == ["up"]
+    assert yard.tips["heldso"].error.startswith("main is not a branch or a tag")
