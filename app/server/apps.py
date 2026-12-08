@@ -160,7 +160,9 @@ async def _deploy(yard: Yard, job: Job) -> Record:
     if config.skip_deploy:
         job.push("YARD_SKIP_DEPLOY is set. Deploy did not run.")
         return _memory_record(job, "skipped")
-    listed = await status.list_containers(yard)
+    # A failed read stops the deploy: "no containers" would lose the running deploy (the lock) and the plan
+    # before this one (the revert image and the record of what runs). The next check tries again.
+    listed = podman.parse_ps(await yard.podman.run("ps", "-a", "--format", "json"))
     running = listed.get(deploy_container(name))
     if running is not None and running.running:
         job.push(f"== {deploy_container(name)} is running. This deploy follows it.")

@@ -12,6 +12,8 @@
 
 - An installation delivery to `/hooks/origin`, which carries no signature, asks the forge for its installations at most once at a time, plus once more when deliveries came in during that call. Before, each delivery queued one more forge API call, so anyone could queue calls without bound. A forge with no app id (a host that never set up Origin) makes no call for it at all; before, such a delivery wrote an Origin key and called api.cursor.com.
 
+- A deploy stops when `podman ps` fails at its start (a timeout under a heavy build), and the next check tries again. Before, the failed read counted as no containers: the deploy did not see a running deploy container, ran without the plan before it, so a failed `up` had no image to revert to, and its labels dropped the record of what the app runs.
+
 ## 0.14.0
 
 ### Breaking

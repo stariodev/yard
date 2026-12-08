@@ -171,6 +171,7 @@ async def test_deploy_yard_runs_like_any_app(tmp_path: Path, monkeypatch: pytest
 
 async def test_deploy_needs_a_repo(tmp_path: Path):
     yard = make_yard(tmp_path, skip_deploy=False)
+    yard.podman = _Podman()
     yard.store.create_app("yard")
     outcome = await apps.deploy(yard, "yard")
     assert outcome.status == "failed"
@@ -179,6 +180,7 @@ async def test_deploy_needs_a_repo(tmp_path: Path):
 
 async def test_deploy_needs_a_forge(tmp_path: Path):
     yard = make_yard(tmp_path, skip_deploy=False)
+    yard.podman = _Podman()
     yard.store.create_app("heldso", "https://origin.cursor.com/org/app")
     outcome = await apps.deploy(yard, "heldso")
     assert outcome.status == "failed"
@@ -1418,3 +1420,32 @@ async def test_delete_refuses_while_a_deploy_container_runs(tmp_path: Path, monk
     host.finish("db", 0)
     await apps.delete(yard, "db")
     assert [call["command"] for call in recorder.calls] == ["purge"]
+
+
+async def test_a_deploy_does_not_start_blind_when_podman_ps_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A `podman ps` that fails (a timeout under a heavy build) read as "no containers". The deploy then ran
+    with no plan before it: no revert image for a failed up, and its labels dropped what the app runs."""
+    yard, recorder = _deploy_yard(tmp_path, monkeypatch)
+    sha = git.head(yard.config.clone("heldso"))
+    first = await apps.deploy(yard, "heldso")
+    assert first.status == "ok"
+    host = recorder.host
+    assert host is not None
+    real_run = host.run
+    failed = []
+
+    async def flaky(*args, timeout=None):
+        if args[:1] == ("ps",) and not failed:
+            failed.append(args)
+            raise YardError(502, "podman", "podman ps -a --format json: timed out")
+        return await real_run(*args, timeout=timeout)
+
+    monkeypatch.setattr(host, "run", flaky)
+    recorder.code = 1
+    outcome = await apps.deploy(yard, "heldso")
+    assert outcome.status == "failed"
+    assert "timed out" in outcome.error
+    # No deploy container started on a blind read: the record still names what runs.
+    assert len(recorder.calls) == 1
+    plan = await _plan(yard, "heldso")
+    assert plan is not None and plan.revision == sha
