@@ -2287,3 +2287,14 @@ def test_app_new_writes_no_site_when_the_deploy_stream_ends_early(
     captured = capsys.readouterr()
     assert "The log stream ended before the deploy did. Check: yard app status --app umami" in captured.out
     assert "yard caddy edit --app umami" in captured.out
+
+
+def test_app_deploy_failed_names_the_error(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture):
+    error = "deploy-heldso built past 1800 s (YARD_DEPLOY_SECONDS); Yard stopped it"
+    note = {"status": "failed", "image": "localhost/heldso:abc", "error": error}
+    monkeypatch.setattr(client, "api_try", _forge_rows(lambda *a, **k: (202, json.dumps({"deploy": note}))))
+    monkeypatch.setattr(cli, "_follow_deploy", lambda *a: note)
+    _env(monkeypatch)
+    with pytest.raises(SystemExit):
+        main(["app", "deploy", "--app", "heldso"])
+    assert f"{error}\n" in capsys.readouterr().out

@@ -41,6 +41,12 @@ The command is `yard`. The PyPI name is `staryard`, because `yard` is taken. Pyt
 
 Yard runs any app in a container. A [Stario](https://stario.dev) app needs the least setup: no Containerfile. Yard sees `stario` in `pyproject.toml`, installs from `uv.lock`, starts `python -m app.main`, and sets `STARIO_HOST=0.0.0.0`. The deploy log names what Yard chose and why. When Yard is not sure, it stops and says what to add. [How Yard reads a repo](https://stario.dev/yard/what-runs#how-yard-reads-a-repo) lists each file it reads. Any other app in a container works too, and so does software that someone else publishes: [Self-host a service](https://stario.dev/yard/self-host) runs Vaultwarden from an image and Umami from a compose file, with no repo and no forge.
 
+## Deploy time limit
+
+Yard stops a deploy whose build runs longer than `YARD_DEPLOY_SECONDS` (in the Yard env; default 1800, and 0 means no limit). The limit counts from the start of `deploy-<name>`, and it ends when compose starts the new containers: from there, `up --wait` has its own limit of 120 s. A stopped deploy fails with the error `deploy-<name> built past N s (YARD_DEPLOY_SECONDS); Yard stopped it`, and the app keeps the version it ran before. `yard app deploy` and `yard app status` show that error.
+
+The check does not try a stopped revision again, because a build that hangs would hang on each check. Push a new commit, or run `yard app deploy --app <name>` when the cause is gone.
+
 ## Docs
 
 The docs at [stario.dev/yard](https://stario.dev/yard) read as a short book in four parts.

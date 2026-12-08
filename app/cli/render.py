@@ -209,6 +209,9 @@ def format_app_status(report: dict, now: datetime, *, color: bool = False) -> st
             partial(_paint, deploy=0) if color else None,
         )
         lines += [f"  {line}" for line in shown]
+        error = str(deploy.get("error") or "")
+        if error and deploy.get("status") != "ok":
+            lines.append(f"  {error}")
     else:
         lines.append("  no deploy yet")
 

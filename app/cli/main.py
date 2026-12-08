@@ -565,6 +565,9 @@ def _print_deploy_note(note: dict, name: str) -> None:
         line = ansi(line, deploy_attention(status)) or line
     if line:
         print(line)
+    error = str(note.get("error") or "")
+    if status == "failed" and error:
+        print(error)
     if status == "failed":
         print(f"Read the full log: yard app logs --deploy --app {name}")
     elif status == "reverted":

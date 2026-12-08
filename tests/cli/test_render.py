@@ -321,3 +321,20 @@ def test_the_runs_line_renders_all_kinds():
 
     fresh = {"runs": ""}
     assert "runs  auto (not deployed yet)" in format_record(json.dumps(fresh))
+
+
+def test_format_app_status_names_the_deploy_error():
+    """A failed deploy shows why, so a stopped (timed-out) build is not a silent 'failed'."""
+    error = "deploy-heldso built past 1800 s (YARD_DEPLOY_SECONDS); Yard stopped it"
+    page = {
+        "app": {"name": "heldso", "env": {}},
+        "env_file": "/srv/yard/env/heldso.env",
+        "rows": [{"app": "heldso", "state": "absent", "health": "down"}],
+        "hosts": [],
+        "deploy": {"status": "failed", "sha": "abc1234", "error": error},
+        "log": "",
+    }
+    text = format_app_status(page, NOW)
+    lines = text.splitlines()
+    at = next(index for index, line in enumerate(lines) if line.startswith("  failed"))
+    assert lines[at + 1] == f"  {error}"
