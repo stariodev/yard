@@ -560,6 +560,9 @@ def _cmd_app_rm(args: argparse.Namespace) -> None:
     raw = client.api(session, "DELETE", f"/api/v1/apps/{quote(name)}", None)
     if client.out.json:
         print(raw)
+        data = client.object_of(raw)
+        if isinstance(data, dict) and data.get("purge_error"):
+            raise SystemExit(1)
         return
     data = client.object_of(raw)
     if not isinstance(data, dict):

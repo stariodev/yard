@@ -2367,3 +2367,12 @@ def test_app_deploy_failed_names_the_error(monkeypatch: pytest.MonkeyPatch, caps
     with pytest.raises(SystemExit):
         main(["app", "deploy", "--app", "heldso"])
     assert f"{error}\n" in capsys.readouterr().out
+
+
+def test_app_rm_json_exits_1_when_the_purge_failed(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture):
+    deleted = {"name": "db", "hosts": [], "purge_error": "the purge exited 1; read why: yard logs deploy-db"}
+    _fake_api(monkeypatch, lambda *a, **k: (200, json.dumps(deleted)))
+    with pytest.raises(SystemExit) as caught:
+        main(["app", "rm", "--app", "db", "--yes", "--json"])
+    assert caught.value.code == 1
+    assert json.loads(capsys.readouterr().out) == deleted

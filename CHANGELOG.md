@@ -17,7 +17,7 @@
 
 - `yard app rm` answers 502 when `podman ps` fails, and keeps the app. Before, the failed read counted as no containers: the delete ran no purge, removed the record and the directory, and left the app's containers running.
 
-- `DELETE /api/v1/apps/{name}` answers `purge_error` when the purge of the app's containers fails or exits non-zero, and `yard app rm` prints it, says how to list the containers that may still run, and exits 1. Before, the delete logged the failure on the server and answered as if the containers were gone. The app record is still removed, so a broken compose file cannot make an app undeletable.
+- `DELETE /api/v1/apps/{name}` answers `purge_error` when the purge of the app's containers fails or exits non-zero, and `yard app rm` prints it, says how to list the containers that may still run, and exits 1 (with `--json` too). Before, the delete logged the failure on the server and answered as if the containers were gone. The app record is still removed, so a broken compose file cannot make an app undeletable.
 
 - A follow of logs or events (`yard logs -f`, `yard app logs --deploy -f`, `yard events -f`) ends on the server when the client leaves, and journalctl stops. Before, the handler noticed the hang-up only at the next journal line, so a follow of a quiet container (a deploy container after its deploy) kept a journalctl process and the request open until the next deploy. A Yard that stops now ends each follow cleanly.
 
