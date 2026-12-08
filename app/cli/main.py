@@ -246,7 +246,14 @@ def _cmd_app_new(args: argparse.Namespace) -> None:
     if code >= 300:
         client.die(f"{name} was created, but the first deploy failed.\n" + (client.error_text(text)))
     note = _follow_deploy(session, name) or {}
-    if note and not client.out.json:
+    if not note:
+        # The stream ended with no outcome (a Yard restart): the deploy may still fail, so no site yet.
+        if not client.out.json:
+            print(f"The log stream ended before the deploy did. Check: yard app status --app {name}")
+            if hosts:
+                print(f"Caddy has no site for {name} yet. After a good deploy, run: yard caddy edit --app {name}")
+        raise SystemExit(1)
+    if not client.out.json:
         _print_deploy_note(note, name)
     if note.get("status") == "failed":
         if hosts:

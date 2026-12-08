@@ -22,6 +22,8 @@
 
 - Yard stops a deploy container that runs longer than `YARD_DEPLOY_SECONDS` (default 1800; 0 waits forever), and the deploy fails with that line in its log. Before, a build that hung (a stalled base image pull) held the app's deploy lock until someone stopped `deploy-<name>` by hand: no check and no `yard app deploy` of that app ran in the meantime. A cut follow also stops its `podman logs -f`.
 
+- `yard app new --caddy HOST` writes no site when the deploy stream ends without an outcome (a Yard restart during the first deploy). It says so, names `yard caddy edit`, and exits 1. Before, it wrote the default site for a deploy that might still fail.
+
 ## 0.14.0
 
 ### Breaking

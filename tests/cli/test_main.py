@@ -2253,3 +2253,37 @@ def test_app_rm_warns_when_the_purge_failed(monkeypatch: pytest.MonkeyPatch, cap
     assert captured.out == "removed db\n"
     assert "The containers of db may still run: the purge exited 1; read why: yard logs deploy-db" in captured.err
     assert "label=com.docker.compose.project=db" in captured.err
+
+
+def test_app_new_writes_no_site_when_the_deploy_stream_ends_early(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+):
+    """A stream that ends with no final deploy row (Yard restarted) says nothing about the deploy: no site yet."""
+    sent = []
+
+    def fake_api_try(client, method, path, body, timeout=None):
+        sent.append((method, path))
+        if method == "POST" and path == "/api/v1/apps":
+            return 200, json.dumps({"app": {"name": "umami"}})
+        return 202, json.dumps({"deploy": {"status": "running"}})
+
+    _fake_api(monkeypatch, fake_api_try)
+    monkeypatch.setattr(cli, "_follow_deploy", lambda *a: {})
+    with pytest.raises(SystemExit) as caught:
+        main(
+            [
+                "app",
+                "new",
+                "--repo",
+                "https://github.com/org/umami",
+                "--ref",
+                "main",
+                "--caddy",
+                "umami.example.com",
+            ]
+        )
+    assert caught.value.code == 1
+    assert not [call for call in sent if call[0] == "PUT"]
+    captured = capsys.readouterr()
+    assert "The log stream ended before the deploy did. Check: yard app status --app umami" in captured.out
+    assert "yard caddy edit --app umami" in captured.out
