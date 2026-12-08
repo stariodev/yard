@@ -8,6 +8,8 @@
 
 - Yard and the CLI write an env file, a token, a forge key, or the CLI login through a temp file that is private (0600) before it holds a byte. Before, the temp file was created with the umask (0644 on most hosts) and narrowed only after the write, so the secret was readable by other users for that moment, and for good when the write stopped there. A failed write now removes its temp file.
 
+- The CLI prints `the Yard API at <url> did not answer` when the server closes the connection before or during its answer, as Yard does when it restarts. Before, that was a Python traceback (`RemoteDisconnected`, `IncompleteRead`). `yard app deploy --app yard` now prints `The log stream ended before the deploy did` when the deploy replaces the server that streams its log, and `yard logs -f` and `yard events -f` say that the stream ended.
+
 ## 0.14.0
 
 ### Breaking

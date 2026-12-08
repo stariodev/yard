@@ -2155,3 +2155,89 @@ def test_events_follow_prints_table_lines(monkeypatch: pytest.MonkeyPatch, capsy
     out = capsys.readouterr().out
     assert "deploy.end" in out and "died" in out
     assert "{" not in out
+
+
+class _DroppingServer:
+    """A local HTTP server that answers each request with `reply` (raw bytes) and closes the socket.
+
+    An empty reply closes before any answer, like a Yard that restarts during the call.
+    """
+
+    def __init__(self, replies: dict[str, bytes]) -> None:
+        import socket
+        import threading
+
+        self.replies = replies
+        self.sock = socket.socket()
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen()
+        self.url = f"http://127.0.0.1:{self.sock.getsockname()[1]}"
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+        self.thread.start()
+
+    def _serve(self) -> None:
+        while True:
+            try:
+                conn, _addr = self.sock.accept()
+            except OSError:
+                return
+            with conn:
+                head = b""
+                while b"\r\n\r\n" not in head:
+                    chunk = conn.recv(65536)
+                    if not chunk:
+                        break
+                    head += chunk
+                line = head.split(b"\r\n", 1)[0].decode()
+                method, path = line.split(" ")[:2] if line else ("", "")
+                conn.sendall(self.replies.get(f"{method} {path}", b""))
+
+    def close(self) -> None:
+        self.sock.close()
+
+
+def test_a_dropped_connection_names_the_url(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture):
+    """A Yard that restarts mid-call closes the socket before it answers: the CLI says so, with no traceback."""
+    server = _DroppingServer({})
+    monkeypatch.setenv("YARD_URL", server.url)
+    monkeypatch.setenv("YARD_TOKEN", "token")
+    try:
+        with pytest.raises(SystemExit) as caught:
+            main(["app", "ls"])
+    finally:
+        server.close()
+    assert caught.value.code == 1
+    err = capsys.readouterr().err
+    assert f"the Yard API at {server.url} did not answer: " in err
+    assert "sudo -u yard podman ps" in err
+
+
+def test_a_deploy_of_yard_that_drops_the_stream_says_so(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture):
+    """A deploy of Yard replaces the server that streams the log: the chunked stream stops mid-way."""
+    started = json.dumps({"deploy": {"id": "a1", "app": "yard", "status": "running"}}).encode()
+    line = json.dumps({"line": "== build localhost/yard:abc"}).encode() + b"\n"
+    server = _DroppingServer(
+        {
+            "POST /api/v1/apps/yard/deploy": (
+                b"HTTP/1.1 202 Accepted\r\ncontent-type: application/json\r\n"
+                + f"content-length: {len(started)}\r\n\r\n".encode()
+                + started
+            ),
+            # One whole chunk, then the start of a second one, then the socket closes.
+            "GET /api/v1/apps/yard/deploy?follow=1": (
+                b"HTTP/1.1 200 OK\r\ncontent-type: application/x-ndjson\r\ntransfer-encoding: chunked\r\n\r\n"
+                + f"{len(line):x}\r\n".encode()
+                + line
+                + b'\r\n40\r\n{"line"'
+            ),
+        }
+    )
+    monkeypatch.setenv("YARD_URL", server.url)
+    monkeypatch.setenv("YARD_TOKEN", "token")
+    try:
+        main(["app", "deploy", "--app", "yard"])
+    finally:
+        server.close()
+    out = capsys.readouterr().out
+    assert "== build localhost/yard:abc" in out
+    assert "The log stream ended before the deploy did. Check: yard app status --app yard" in out

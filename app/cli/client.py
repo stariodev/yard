@@ -29,6 +29,9 @@ class Output:
 out = Output()
 
 TIMEOUT = 30
+# A Yard that restarts (a deploy of Yard itself) drops the connection: before the answer, in the middle
+# of a body, or in the middle of a stream. urlopen wraps none of these in URLError.
+DROPPED = (http.client.HTTPException, ConnectionError)
 
 
 @dataclass(slots=True)
@@ -96,7 +99,11 @@ def api(client: Client, method: str, path: str, body: object, timeout: int = TIM
 def api_try(client: Client, method: str, path: str, body: object, timeout: int = TIMEOUT) -> tuple[int, str]:
     """The status and the body. An HTTP error is an answer; a connection failure dies."""
     with _urlopen(client, method, path, body, timeout) as response:
-        return response.status or 0, response.read().decode().strip()
+        try:
+            raw = response.read()
+        except DROPPED as exc:
+            die(_unreachable(client, _dropped(exc), method, path))
+        return response.status or 0, raw.decode().strip()
 
 
 def open_stream(client: Client, path: str) -> http.client.HTTPResponse:
@@ -111,7 +118,21 @@ def open_stream(client: Client, path: str) -> http.client.HTTPResponse:
 def stream(client: Client, path: str) -> None:
     """Copy a follow to stdout as it arrives."""
     with open_stream(client, path) as response:
-        shutil.copyfileobj(response, sys.stdout.buffer)
+        try:
+            shutil.copyfileobj(response, sys.stdout.buffer)
+        except BrokenPipeError:
+            # The reader of stdout left (yard logs -f | head), not the server.
+            raise
+        except DROPPED as exc:
+            die(stream_ended(client, exc))
+
+
+def stream_ended(client: Client, exc: BaseException) -> str:
+    return f"the stream from the Yard API at {client.url} ended: {_dropped(exc)}"
+
+
+def _dropped(exc: BaseException) -> str:
+    return str(exc) or type(exc).__name__
 
 
 def _urlopen(
@@ -127,6 +148,8 @@ def _urlopen(
     except urllib.error.URLError as exc:
         reason = f"no answer in {timeout} s" if isinstance(exc.reason, TimeoutError) else str(exc.reason)
         die(_unreachable(client, reason, method, path))
+    except DROPPED as exc:
+        die(_unreachable(client, _dropped(exc), method, path))
 
 
 def _unreachable(client: Client, reason: str, method: str, path: str) -> str:

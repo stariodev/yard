@@ -441,6 +441,10 @@ def _follow_events(session: client.Client, path: str) -> None:
                     print(format_events([row], color=client.color_on()), end="", flush=True)
         except KeyboardInterrupt:
             sys.exit(130)
+        except BrokenPipeError:
+            raise
+        except client.DROPPED as exc:
+            client.die(client.stream_ended(session, exc))
 
 
 def _follow_deploy(session: client.Client, name: str) -> dict:
@@ -463,6 +467,11 @@ def _follow_deploy(session: client.Client, name: str) -> dict:
         except KeyboardInterrupt:
             print(f"The deploy continues on the host. Follow it: yard app logs --deploy -f --app {name}")
             sys.exit(130)
+        except BrokenPipeError:
+            raise
+        except client.DROPPED:
+            # A deploy of Yard itself replaces the server that streams the log. The caller says so.
+            pass
     return final
 
 
