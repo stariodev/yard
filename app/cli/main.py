@@ -510,19 +510,26 @@ def _await_outcome(session: client.Client, name: str, since: str) -> dict:
     """Poll GET /deploy until a deploy that started at `since` or later has ended; {} at POLL_SECONDS.
 
     An older record is the deploy before this one (the server lost this one before it started a container).
+    Podman's start time has whole seconds, so the job's start counts to the second.
     """
     floor = parse(since)
+    if floor is not None:
+        floor = floor.replace(microsecond=0)
     deadline = time.monotonic() + POLL_SECONDS
-    while True:
-        found = client.api_quiet(session, f"/api/v1/apps/{quote(name)}/deploy")
-        record = found.get("deploy") if isinstance(found, dict) else None
-        if isinstance(record, dict) and str(record.get("status") or "running") != "running":
-            started = parse(str(record.get("started") or ""))
-            if floor is None or (started is not None and started >= floor):
-                return record
-        if time.monotonic() + POLL_EVERY > deadline:
-            return {}
-        time.sleep(POLL_EVERY)
+    try:
+        while True:
+            found = client.api_quiet(session, f"/api/v1/apps/{quote(name)}/deploy")
+            record = found.get("deploy") if isinstance(found, dict) else None
+            if isinstance(record, dict) and str(record.get("status") or "running") != "running":
+                started = parse(str(record.get("started") or ""))
+                if floor is None or (started is not None and started >= floor):
+                    return record
+            if time.monotonic() + POLL_EVERY > deadline:
+                return {}
+            time.sleep(POLL_EVERY)
+    except KeyboardInterrupt:
+        print(f"The deploy continues on the host. Follow it: yard app logs --deploy -f --app {name}")
+        sys.exit(130)
 
 
 def _started(raw: str) -> str:

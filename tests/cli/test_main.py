@@ -7,6 +7,7 @@ import re
 import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -16,13 +17,6 @@ import app.cli.main as cli
 from app.cli import checkout, client, forge
 from app.cli.main import main
 from tests.conftest import stamp, status_report
-
-
-@pytest.fixture(autouse=True)
-def _short_polls(monkeypatch: pytest.MonkeyPatch):
-    """A deploy stream with no outcome polls GET /deploy; in tests for a second at most."""
-    monkeypatch.setattr(cli, "POLL_SECONDS", 1.0, raising=False)
-    monkeypatch.setattr(cli, "POLL_EVERY", 0.02, raising=False)
 
 
 def _forge_rows(fake):
@@ -2378,3 +2372,54 @@ def test_app_rm_json_exits_1_when_the_purge_failed(monkeypatch: pytest.MonkeyPat
         main(["app", "rm", "--app", "db", "--yes", "--json"])
     assert caught.value.code == 1
     assert json.loads(capsys.readouterr().out) == deleted
+
+
+def test_ctrl_c_during_the_outcome_poll_is_no_traceback(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture):
+    server = _dropping_deploy("web", [b""])
+
+    def interrupt(_seconds):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli.time, "sleep", interrupt)
+    assert _run_cli(monkeypatch, server, ["app", "deploy", "--app", "web"]) == 130
+    assert "The deploy continues on the host" in capsys.readouterr().out
+
+
+def test_an_answer_that_will_not_change_ends_the_poll(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture):
+    """A revoked token (401) polled for the whole limit; it now ends at once with the server's error."""
+    monkeypatch.setattr(cli, "POLL_SECONDS", 30.0)
+    body = {"error": {"code": "unauthorized", "message": "unauthorized", "help": "Pass a live token."}}
+    server = _dropping_deploy("web", [_json_reply("401 Unauthorized", body)])
+    begun = time.monotonic()
+    assert _run_cli(monkeypatch, server, ["app", "deploy", "--app", "web"]) == 1
+    assert time.monotonic() - begun < 5
+    assert "unauthorized" in capsys.readouterr().err
+
+
+def test_a_proxy_502_during_the_restart_is_retried(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture):
+    gateway = b"HTTP/1.1 502 Bad Gateway\r\ncontent-length: 0\r\n\r\n"
+    server = _dropping_deploy("web", [gateway, gateway, _record("ok", "2026-12-09T12:00:01Z")])
+    assert _run_cli(monkeypatch, server, ["app", "deploy", "--app", "web"]) == 0
+    assert "ok  localhost/x:abc" in capsys.readouterr().out
+
+
+def test_an_outcome_in_the_same_second_counts(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture):
+    """The job started at 12:00:00.6; Podman says its fail container started at 12:00:00 (whole seconds)."""
+    started = {"deploy": {"id": "a1", "app": "web", "status": "running", "started": "2026-12-09T12:00:00.6Z"}}
+    line = json.dumps({"line": "== sync"}).encode() + b"\n"
+    server = _DroppingServer(
+        {
+            "POST /api/v1/apps/web/deploy": _json_reply("202 Accepted", started),
+            "GET /api/v1/apps/web/deploy?follow=1": (
+                b"HTTP/1.1 200 OK\r\ncontent-type: application/x-ndjson\r\ntransfer-encoding: chunked\r\n\r\n"
+                + f"{len(line):x}\r\n".encode()
+                + line
+                + b'\r\n40\r\n{"line"'
+            ),
+            "GET /api/v1/apps/web/deploy": [_record("failed", "2026-12-09T12:00:00Z", error="origin is not connected")],
+        }
+    )
+    assert _run_cli(monkeypatch, server, ["app", "deploy", "--app", "web"]) == 1
+    out = capsys.readouterr().out
+    assert "origin is not connected" in out
+    assert "unknown" not in out

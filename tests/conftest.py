@@ -28,6 +28,15 @@ def _no_network(monkeypatch):
     monkeypatch.setattr(urllib.request, "urlopen", urlopen)
 
 
+@pytest.fixture(autouse=True)
+def _short_polls(monkeypatch):
+    """A deploy stream with no outcome polls GET /deploy for 600 s; in any test for a second at most."""
+    import app.cli.main as cli
+
+    monkeypatch.setattr(cli, "POLL_SECONDS", 1.0, raising=False)
+    monkeypatch.setattr(cli, "POLL_EVERY", 0.02, raising=False)
+
+
 @asynccontextmanager
 async def serve(
     tmp_path: Path, monkeypatch, *, journalctl: str = "journalctl-missing", journal_dir: str = "no-journal", timeout=5
