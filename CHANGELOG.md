@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- A repo file that trips a detector with a plain error (a TOML string where a table belongs, a binary `.go` file) fails the deploy like any other plan error. Before, it left no deploy record, so `yard app deploy` showed the previous deploy and each check fetched and tried the same commit again.
+- A repo file that trips a detector with a plain error (a TOML string where a table belongs, a binary `.go` file) fails the deploy like any other plan error. Before, it left no deploy record, so `yard app deploy` showed the previous deploy and each check fetched and tried the same commit again. An `OSError` (a full disk) still leaves no record, so the next check tries that commit again.
 
 - `yard app rm` during a deploy of the app gets a 409 `deploy_running`. Before, the delete found no plan to purge, removed the record and the directory, and the deploy then started the containers of the removed app. The delete now also holds the app's deploy lock, so a check cannot start a deploy in the middle of it.
 

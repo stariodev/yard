@@ -187,7 +187,10 @@ async def _deploy(yard: Yard, job: Job) -> Record:
     except Exception as exc:
         # The apply never runs. The deploy container still records this deploy: its log is the lines above.
         # A repo file can trip a detector with a plain error; that fails this plan the same way, so the
-        # check does not try the same revision again.
+        # check does not try the same revision again. An OSError (a full disk) is the host, not the repo:
+        # it leaves no record, so the next check tries again.
+        if isinstance(exc, OSError):
+            raise
         error = str(exc) if isinstance(exc, YardError) else f"{type(exc).__name__}: {exc}"
         job.push(f"!! {error}")
         try:

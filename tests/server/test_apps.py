@@ -1513,3 +1513,34 @@ async def test_a_hung_deploy_is_stopped(tmp_path: Path, monkeypatch: pytest.Monk
     assert outcome.error == "apply exited 137"
     assert any("ran past 0.2 s (YARD_DEPLOY_SECONDS)" in line for line in yard.deploys["heldso"].lines)
     assert not yard.lock("heldso").locked()
+
+
+async def test_a_disk_error_in_the_plan_is_retried(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """An OSError (a full disk) is the host, not the repo: no fail record, and the next check deploys."""
+    yard = make_yard(tmp_path, skip_deploy=False)
+    yard.store.create_app("heldso", "https://origin.cursor.com/org/app", ref="main", trigger="push")
+    clone = _clone(yard, "heldso")
+    sha = git.head(clone)
+    _connect(monkeypatch)
+
+    async def tip(*args, **kw):
+        return sha
+
+    monkeypatch.setattr(git, "remote_tip", tip)
+    monkeypatch.setattr(git, "sync", tip)
+    _host, recorder = _hosted(yard, monkeypatch)
+    real_plan = apps._plan
+    full = {"on": True}
+
+    def plan(*args, **kw):
+        if full["on"]:
+            raise OSError(28, "No space left on device")
+        return real_plan(*args, **kw)
+
+    monkeypatch.setattr(apps, "_plan", plan)
+    await _round(yard)
+    assert recorder.calls == []
+    assert "No space left on device" in "\n".join(yard.deploys["heldso"].lines)
+    full["on"] = False
+    await _round(yard)
+    assert [call["command"] for call in recorder.calls] == ["up"]
