@@ -15,7 +15,7 @@ def _bins(tmp_path: Path) -> Path:
     (bin_dir / "docker-compose").write_text(
         "#!/bin/sh\n"
         'echo "dc:$*" >> "$CALL_LOG"\n'
-        'echo "env IMAGE=$IMAGE SHA=$SHA" >> "$CALL_LOG"\n'
+        'echo "env IMAGE=$IMAGE SHA=$SHA MARK=${YARD_MARK:-unset}" >> "$CALL_LOG"\n'
         'if [ "$1" = "config" ]; then\n'
         '  printf "%s\\n" "$DC_CONFIG"\n'
         "  exit 0\n"
@@ -179,3 +179,22 @@ def test_revert_uses_the_previous_compose_file(tmp_path: Path):
     assert "== revert /srv/yard/apps/heldso/compose/abc123def456.yml" in out
     assert "== reverted" in out
     assert "dc:up -d --no-build" in log
+
+
+def test_up_pulls_then_prints_the_marked_up_line(tmp_path: Path):
+    """An image app reuses its image, so up used to pull it after the up line, outside Yard's limit."""
+    code, out, log, _err = _run(tmp_path, "up", SKIP_BUILD="1", YARD_MARK="0123456789abcdef")
+    assert code == 0
+    lines = out.splitlines()
+    assert lines.index("== reuse localhost/heldso:abc") < lines.index("== pull")
+    assert lines.index("== pull") < lines.index("== start localhost/heldso:abc [0123456789abcdef]")
+    assert log.index("dc:pull --policy missing --ignore-buildable --quiet") < log.index("dc:up -d --wait")
+    # No child sees the mark: a build cannot print the up line.
+    assert "MARK=unset" in log and "0123456789abcdef" not in log
+
+
+def test_a_failed_pull_leaves_the_pull_to_up(tmp_path: Path):
+    code, out, log, _err = _run(tmp_path, "up", SKIP_BUILD="1", FAKE_FAIL="pull")
+    assert code == 0
+    assert "== pull failed; up pulls what is missing" in out
+    assert "dc:up -d --wait" in log

@@ -351,3 +351,22 @@ def test_the_apply_files_meet_the_contract():
 def test_image_tag():
     assert image_tag("mono", "abc1234def") == "localhost/mono:abc1234def"
     assert image_tag("yard", "abc", "3f9a1c2e") == "localhost/yard:abc-3f9a1c2e"
+
+
+def test_run_gives_each_deploy_its_own_mark(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """The mark goes to apply.sh as YARD_MARK and to the label yard.mark, so a restarted Yard knows it."""
+    host = _host(monkeypatch, _Host(code=0))
+    asyncio.run(compose.run(_config(tmp_path), "heldso", "up", None, labels={"revision": "abc"}, log=[]))
+    first = next(arg for arg in host.calls[1] if arg.startswith("YARD_MARK="))
+    mark = first.removeprefix("YARD_MARK=")
+    assert len(mark) == 16 and f"yard.mark={mark}" in host.calls[1]
+    asyncio.run(compose.run(_config(tmp_path), "heldso", "up", None, labels={"revision": "abc"}, log=[]))
+    assert first not in host.calls[5]
+
+
+def test_only_the_marked_line_is_the_up_line():
+    assert compose.is_up_line("== start localhost/x:abc [0123456789abcdef]", "0123456789abcdef")
+    assert not compose.is_up_line("== start db migration", "0123456789abcdef")
+    assert not compose.is_up_line("== start localhost/x:abc [ffff]", "0123456789abcdef")
+    # A container from before the mark prints the plain line.
+    assert compose.is_up_line("== start localhost/x:abc", "")

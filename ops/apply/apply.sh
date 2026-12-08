@@ -6,6 +6,11 @@
 # YARD_LOG holds the lines Yard wrote before this container started; they come first.
 set -eu
 
+# Yard gives each deploy a mark. Only this script prints it, in the up line, which ends Yard's time limit.
+# It leaves the environment here, so no build (compose interpolation, build args) can read it.
+mark="${YARD_MARK:-}"
+unset YARD_MARK
+
 [ -z "${YARD_LOG:-}" ] || printf '%s\n' "$YARD_LOG"
 
 dc() {
@@ -76,7 +81,11 @@ up() {
   else
     build
   fi
-  echo "== start $IMAGE"
+  # Yard's time limit covers the build and this pull; up must start with every image at hand. A compose
+  # that cannot pull this way (an older client) leaves the pull to up, as before.
+  echo "== pull"
+  dc pull --policy missing --ignore-buildable --quiet || echo "== pull failed; up pulls what is missing"
+  echo "== start $IMAGE${mark:+ [$mark]}"
   dc up -d --wait --wait-timeout 120 --remove-orphans --no-build || {
     echo "== unhealthy: up failed"
     revert

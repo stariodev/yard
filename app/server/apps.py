@@ -181,9 +181,10 @@ async def _deploy(yard: Yard, job: Job) -> Record:
         # After a Yard restart this is the only watch on that build: its limit counts from its start.
         started = running.started.timestamp() if running.started else None
         try:
-            await compose.watch(config, name, job.push, started=started)
+            await compose.watch(config, name, job.push, started=started, mark=running.labels.get("mark", ""))
         except compose.TimedOut as exc:
-            return await _record_failure(yard, job, {**running.labels, "error": exc.message}, exc.message)
+            labels = {key: value for key, value in running.labels.items() if key != "mark"}
+            return await _record_failure(yard, job, {**labels, "error": exc.message}, exc.message)
         # The deploy it followed may run an older revision: check again.
         want(yard, [name])
         return await _read_record(yard, job)

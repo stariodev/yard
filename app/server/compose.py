@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import secrets
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -118,35 +119,51 @@ async def run(
     on_line: Callable[[str], None] | None = None,
 ) -> int:
     """Start the deploy container, follow its log, and return its exit code. `watch` bounds the build."""
-    skip = await start(config, app, command, project, labels=labels or {}, log=log or [])
-    return await watch(config, app, on_line or (lambda _line: None), skip=skip, started=time.time())
+    mark = secrets.token_hex(8)
+    skip = await start(config, app, command, project, labels=labels or {}, log=log or [], mark=mark)
+    return await watch(config, app, on_line or (lambda _line: None), skip=skip, started=time.time(), mark=mark)
 
 
 class TimedOut(YardError):
     """The deploy container built past `config.deploy_seconds`, and Yard stopped it."""
 
 
-# apply.sh prints one of these when the build is over and compose starts to replace containers.
-UP_LINES = ("== start ", "== revert ")
+# A deploy container from before the per-deploy mark prints this when compose starts to replace containers.
+UP_LINE = "== start "
 # How long the stop of a timed-out deploy container may take: Podman's 10 s grace and room for a slow host.
 STOP_SECONDS = 60.0
 
 
+def is_up_line(line: str, mark: str) -> bool:
+    """The line apply.sh prints when the build and the pull are over and compose replaces the containers.
+
+    It ends with the deploy's mark, which only apply.sh knows: a build that prints "== start ..." does not end
+    the limit. A container with no mark (started by an older Yard) prints the plain line.
+    """
+    return line.startswith(UP_LINE) and (line.endswith(f" [{mark}]") if mark else True)
+
+
 async def watch(
-    config: Config, app: str, on_line: Callable[[str], None], *, skip: int = 0, started: float | None = None
+    config: Config,
+    app: str,
+    on_line: Callable[[str], None],
+    *,
+    skip: int = 0,
+    started: float | None = None,
+    mark: str = "",
 ) -> int:
     """Follow the deploy container to its exit code.
 
-    The build may run `config.deploy_seconds` from `started` (a unix time; now when None). Past that, Yard
-    stops the container and raises TimedOut: a hung build held the app's deploy lock for good. The limit ends
-    once apply.sh starts compose: `up --wait` has its own limit, and a kill in the middle of `up` or of the
-    revert could leave the app half replaced while the record names the plan before it.
+    The build and the pull may run `config.deploy_seconds` from `started` (a unix time; now when None). Past
+    that, Yard stops the container and raises TimedOut: a hung build held the app's deploy lock for good. The
+    limit ends at the up line (see `is_up_line`): `up --wait` has its own limit, and a kill in the middle of `up`
+    or of the revert could leave the app half replaced while the record names the plan before it.
     """
     upping = False
 
     def shown(line: str) -> None:
         nonlocal upping
-        upping = upping or line.startswith(UP_LINES)
+        upping = upping or is_up_line(line, mark)
         on_line(line)
 
     async def to_end() -> int:
@@ -159,7 +176,8 @@ async def watch(
         if limit:
             left = limit - (time.time() - (time.time() if started is None else started))
             await asyncio.wait({task}, timeout=max(0.0, left))
-            if not task.done() and not upping:
+            # The follow may not have replayed the log yet (a Yard that restarts past the limit): read it first.
+            if not task.done() and not upping and not await _past_up(config, app, mark):
                 task.cancel()
                 await asyncio.wait({task})
                 message = f"{deploy_container(app)} built past {limit:g} s (YARD_DEPLOY_SECONDS); Yard stopped it"
@@ -170,6 +188,22 @@ async def watch(
     finally:
         if not task.done():
             task.cancel()
+
+
+async def _past_up(config: Config, app: str, mark: str) -> bool:
+    """True when the deploy container's log so far holds the up line. A log that cannot be read says no."""
+    try:
+        async with asyncio.timeout(STOP_SECONDS):
+            text = await logs(config, app)
+    except TimeoutError, YardError:
+        return False
+    return any(is_up_line(line, mark) for line in text.splitlines())
+
+
+async def logs(config: Config, app: str) -> str:
+    """The deploy container's log so far."""
+    _code, text = await _podman(config).stream("logs", deploy_container(app))
+    return text
 
 
 async def _stop(config: Config, app: str, why: str) -> None:
@@ -188,7 +222,14 @@ async def _stop(config: Config, app: str, why: str) -> None:
 
 
 async def start(
-    config: Config, app: str, command: str, project: Project | None, *, labels: dict[str, str], log: list[str]
+    config: Config,
+    app: str,
+    command: str,
+    project: Project | None,
+    *,
+    labels: dict[str, str],
+    log: list[str],
+    mark: str = "",
 ) -> int:
     """Start `deploy-<name>` detached: `up`, `purge`, or `fail` (print the log, exit 1).
 
@@ -201,8 +242,13 @@ async def start(
     await podman.stream("rm", deploy_container(app))
     text = "\n".join(log)[-_LOG_CHARS:]
     argv = ["run", "-d", "--name", deploy_container(app)]
-    for key in sorted(labels):
-        argv += ["--label", f"yard.{key}={labels[key]}"]
+    # The mark: apply.sh prints it in its up line and unsets it before the build. The label keeps it for a
+    # Yard that follows this container after a restart.
+    marked = {**labels, "mark": mark} if mark else labels
+    for key in sorted(marked):
+        argv += ["--label", f"yard.{key}={marked[key]}"]
+    if mark:
+        argv += ["-e", f"YARD_MARK={mark}"]
     argv += ["--network", "yard", "-v", f"{config.podman_socket}:/run/podman/podman.sock"]
     argv += ["-v", f"{config.root}:{config.root}", "-e", f"YARD_LOG={text}"]
     if project is not None:

@@ -55,10 +55,12 @@ class _Apply:
         self.text = text
         self.host: _Podman | None = None
 
-    async def start(self, config, app, command, project, *, labels, log) -> int:
+    async def start(self, config, app, command, project, *, labels, log, mark: str = "") -> int:
         assert self.host is not None
-        self.calls.append({"command": command, "app": app, "project": project, "labels": labels, "log": list(log)})
-        self.host.record(app, labels, 0, running=True)
+        self.calls.append(
+            {"command": command, "app": app, "project": project, "labels": labels, "log": list(log), "mark": mark}
+        )
+        self.host.record(app, {**labels, "mark": mark} if mark else labels, 0, running=True)
         self.host.pending[app] = ("", 1) if command == "fail" else (self.text, self.code)
         return len(log)
 
@@ -1492,6 +1494,8 @@ async def test_delete_reports_a_failed_purge(tmp_path: Path, monkeypatch: pytest
 def _hang_the_build(monkeypatch: pytest.MonkeyPatch, recorder: _Apply, *lines: str) -> dict:
     """The next followed deploy container prints `lines` and then hangs until compose.stop ends it (exit 137).
 
+    "{mark}" in a line becomes the deploy's mark, as apply.sh prints it.
+
     Every later container (the `fail` record) runs as the fake host runs it. `state` counts the stops.
     """
     host = recorder.host
@@ -1506,8 +1510,9 @@ def _hang_the_build(monkeypatch: pytest.MonkeyPatch, recorder: _Apply, *lines: s
             return
         state["hung"] = False
         host.pending.pop(app, None)
+        mark = next(item for item in host.containers if item["Names"] == [f"deploy-{app}"])["Labels"].get("yard.mark")
         for line in lines:
-            on_line(line)
+            on_line(line.replace("{mark}", mark or ""))
         await stopped.wait()
 
     async def stop(config, app) -> None:
@@ -1614,7 +1619,9 @@ async def test_the_limit_does_not_stop_compose_up(tmp_path: Path, monkeypatch: p
 
     yard, recorder = _deploy_yard(tmp_path, monkeypatch)
     yard.config = replace(yard.config, deploy_seconds=0.1)
-    state = _hang_the_build(monkeypatch, recorder, "== build localhost/heldso:abc", "== start localhost/heldso:abc")
+    state = _hang_the_build(
+        monkeypatch, recorder, "== build localhost/heldso:abc", "== pull", "== start localhost/heldso:abc [{mark}]"
+    )
     task = asyncio.ensure_future(apps.deploy(yard, "heldso"))
     await asyncio.sleep(0.4)
     assert not task.done() and state["stops"] == 0
@@ -1791,3 +1798,60 @@ async def test_a_deleted_branch_is_a_check_error_with_real_git(tmp_path: Path, m
     await _round(yard)
     assert [call["command"] for call in recorder.calls] == ["up"]
     assert yard.tips["heldso"].error.startswith("main is not a branch or a tag")
+
+
+async def test_a_build_line_like_the_up_line_does_not_end_the_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A build that prints '== start db migration' and then hangs switched the limit off: the lock stayed held."""
+    from dataclasses import replace
+
+    yard, recorder = _deploy_yard(tmp_path, monkeypatch)
+    yard.config = replace(yard.config, deploy_seconds=0.2)
+    lines = ("STEP 3/5: RUN ./prepare.sh", "== start db migration")
+    state = _hang_the_build(monkeypatch, recorder, *lines)
+
+    async def logs(config, app) -> str:
+        return "\n".join(lines)
+
+    monkeypatch.setattr(compose, "logs", logs)
+    outcome = await asyncio.wait_for(apps.deploy(yard, "heldso"), 5)
+    assert state["stops"] == 1
+    assert "built past 0.2 s" in outcome.error
+    assert not yard.lock("heldso").locked()
+
+
+async def test_a_restart_past_the_limit_reads_the_log_before_it_stops(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """After a restart, a deploy container that started 31 minutes ago is in `up --wait`. The watch decided before
+    `podman logs -f` replayed the history, and stopped it in the middle of up."""
+    yard, recorder = _deploy_yard(tmp_path, monkeypatch)
+    assert recorder.host is not None
+    host: _Podman = recorder.host
+    mark = "0123456789abcdef"
+    labels = {"revision": "a" * 40, "kind": "containerfile", "runs": "Containerfile", "mark": mark}
+    host.record("heldso", labels, 0, running=True)
+    host.containers[-1]["StartedAt"] = int(time.time()) - 31 * 60
+    history = ["== build localhost/heldso:aaaaaaaaaaaa", "built", f"== start localhost/heldso:aaaaaaaaaaaa [{mark}]"]
+    healthy = asyncio.Event()
+    stops: list[str] = []
+
+    async def follow(config, app, on_line, *, skip: int = 0) -> None:
+        await asyncio.sleep(0.05)  # the subprocess starts, then prints the history
+        for line in history:
+            on_line(line)
+        await healthy.wait()  # up --wait waits for the health check
+        host.finish(app, 0)
+
+    async def logs(config, app) -> str:
+        return "\n".join(history)
+
+    async def stop(config, app) -> None:
+        stops.append(app)
+
+    monkeypatch.setattr(compose, "follow", follow)
+    monkeypatch.setattr(compose, "logs", logs)
+    monkeypatch.setattr(compose, "stop", stop)
+    task = asyncio.ensure_future(apps.deploy(yard, "heldso"))
+    await asyncio.sleep(0.3)
+    assert not task.done() and stops == []
+    healthy.set()
+    outcome = await asyncio.wait_for(task, 5)
+    assert stops == [] and outcome.status == "ok"

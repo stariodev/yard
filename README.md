@@ -43,7 +43,7 @@ Yard runs any app in a container. A [Stario](https://stario.dev) app needs the l
 
 ## Deploy time limit
 
-Yard stops a deploy whose build runs longer than `YARD_DEPLOY_SECONDS` (in the Yard env; default 1800, and 0 means no limit). The limit counts from the start of `deploy-<name>`, and it ends when compose starts the new containers: from there, `up --wait` has its own limit of 120 s. A stopped deploy fails with the error `deploy-<name> built past N s (YARD_DEPLOY_SECONDS); Yard stopped it`, and the app keeps the version it ran before. `yard app deploy` and `yard app status` show that error.
+Yard stops a deploy whose build and image pull run longer than `YARD_DEPLOY_SECONDS` (in the Yard env; default 1800, and 0 means no limit). The limit counts from the start of `deploy-<name>`, and it ends when compose starts the new containers: from there, `up --wait` has its own limit of 120 s. The deploy says so with a line that only Yard's apply script can print, so a build cannot end the limit early. A stopped deploy fails with the error `deploy-<name> built past N s (YARD_DEPLOY_SECONDS); Yard stopped it`, and the app keeps the version it ran before. `yard app deploy` and `yard app status` show that error.
 
 The check does not try a stopped revision again, because a build that hangs would hang on each check. Push a new commit, or run `yard app deploy --app <name>` when the cause is gone.
 
