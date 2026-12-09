@@ -72,21 +72,28 @@ async def remote_tip(clone: Path | None, url: str, ref: str, token: str = "") ->
 
 
 async def resolve(clone: Path | None, url: str, ref: str, token: str = "") -> tuple[str, str]:
-    """(full name to fetch, commit) for a ref: a branch wins, else a tag (peeled to its commit). A full sha is
-    itself both. ("", "") when the remote has neither."""
+    """(full name to fetch, commit) for a ref. A full sha is itself both. ("", "") when the remote has none.
+
+    The lookup follows `git fetch origin <ref>` of 0.14.0, except that a branch wins over a tag: the branch,
+    the tag (peeled to its commit), the ref as given when it is a full name (refs/heads/main), then
+    refs/<ref> (pull/1/head).
+    """
     if FULL_SHA.fullmatch(ref):
         return ref, ref
     cwd = clone if clone is not None and (clone / ".git").exists() else None
-    branch, tag, peeled = f"refs/heads/{ref}", f"refs/tags/{ref}", f"refs/tags/{ref}^{{}}"
-    text = await git("ls-remote", "--end-of-options", url, branch, tag, peeled, cwd=cwd, token=token)
+    names = [f"refs/heads/{ref}", f"refs/tags/{ref}"]
+    if ref.startswith("refs/"):
+        names.append(ref)
+    names.append(f"refs/{ref}")
+    patterns = [pattern for name in names for pattern in (name, f"{name}^{{}}")]
+    text = await git("ls-remote", "--end-of-options", url, *patterns, cwd=cwd, token=token)
     found: dict[str, str] = {}
     for line in text.splitlines():
         sha, _, name = line.partition("\t")
         found[name.strip()] = sha.strip()
-    if found.get(branch):
-        return branch, found[branch]
-    if found.get(tag):
-        return tag, found.get(peeled) or found[tag]
+    for name in names:
+        if found.get(name):
+            return name, found.get(f"{name}^{{}}") or found[name]
     return "", ""
 
 

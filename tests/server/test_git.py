@@ -194,3 +194,13 @@ async def test_a_branch_and_a_tag_of_one_name_sync_the_branch(tmp_path):
     assert await git.sync(tmp_path / "b", str(remote), "v1") == first
     assert await git.sync(tmp_path / "c", str(remote), "v2") == first
     assert await git.sync(tmp_path / "d", str(remote), first) == first
+
+
+async def test_a_full_ref_name_and_a_pull_ref_resolve_as_on_0_14_0(tmp_path):
+    """0.14.0 synced refs/heads/main and pull/1/head (git read refs/pull/1/head); the branch-or-tag lookup lost
+    them. The tip and the synced commit must agree for each."""
+    remote, first, second = _tagged(tmp_path)
+    _git(remote, "update-ref", "refs/pull/1/head", first)
+    for ref, want in (("refs/heads/main", second), ("pull/1/head", first), ("refs/tags/v2", first)):
+        assert await git.remote_tip(None, str(remote), ref) == want, ref
+        assert await git.sync(tmp_path / ref.replace("/", "-"), str(remote), ref) == want, ref
