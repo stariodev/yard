@@ -154,11 +154,18 @@ def _new_job(yard: Yard, name: str, cause: str, actor: str) -> Job:
     return job
 
 
+# The tip error of a deploy that an OSError stopped. It stays until a deploy ends with a result.
+_PREPARE_ERROR = "the deploy stopped before the apply, and the next check tries again"
+
+
 async def _run(yard: Yard, job: Job) -> Record:
     try:
         async with yard.lock(job.app):
             yard.deploys[job.app] = job
             record = await _deploy(yard, job)
+        tip = yard.tips.get(job.app)
+        if tip is not None and tip.error.startswith(_PREPARE_ERROR):
+            tip.error = ""
     except Exception as exc:
         job.push(f"!! {exc}")
         record = _memory_record(job, "failed", str(exc))
@@ -190,7 +197,7 @@ async def _deploy(yard: Yard, job: Job) -> Record:
         # it leaves no record, so the next check tries again.
         if isinstance(exc, OSError):
             # The retry must not hide the cause: the server log and the source row of the doctor show it.
-            error = f"the deploy stopped before the apply, and the next check tries again: {exc}"
+            error = f"{_PREPARE_ERROR}: {exc}"
             log.warning("%s deploy: %s", name, error)
             yard.tips.setdefault(name, Tip()).error = error
             raise
@@ -486,7 +493,11 @@ async def check(yard: Yard, name: str, *, cause: str = "check", actor: str = "ch
         return
     tip = yard.tips.setdefault(name, Tip())
     try:
-        tip.revision, tip.error = await _revision(yard, app), ""
+        tip.revision = await _revision(yard, app)
+        # A good read clears a source error. A deploy error stays while this round deploys again, so a
+        # status read in between still shows why the last round failed.
+        if not tip.error.startswith(_PREPARE_ERROR):
+            tip.error = ""
     except Exception as exc:
         tip.error = exc.message if isinstance(exc, YardError) else str(exc)
         log.warning("%s source: %s", name, tip.error)

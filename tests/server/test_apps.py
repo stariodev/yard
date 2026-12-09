@@ -1982,3 +1982,42 @@ async def test_the_check_only_follows_a_deploy_that_ends_in_the_window(
     assert host.events == [("run", "heldso")]  # only the record above; nothing followed or started
     # The next check reads the tip as usual.
     assert "heldso" in yard.wanted
+
+
+async def test_a_deploy_error_stays_until_a_round_ends_with_a_result(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """The tip error of an OSError round was cleared when the next round read the tip, so a status read during
+    that round's sync and plan showed no error for an app that fails every round."""
+    yard = make_yard(tmp_path, skip_deploy=False)
+    yard.store.create_app("heldso", "https://origin.cursor.com/org/app", ref="main", trigger="push")
+    clone = _clone(yard, "heldso")
+    sha = git.head(clone)
+    _connect(monkeypatch)
+    during: list[str] = []
+
+    async def tip(*args, **kw):
+        return sha
+
+    async def sync(*args, **kw):
+        during.append(yard.tips["heldso"].error)
+        return sha
+
+    monkeypatch.setattr(git, "remote_tip", tip)
+    monkeypatch.setattr(git, "sync", sync)
+    _host, recorder = _hosted(yard, monkeypatch)
+    real_plan = apps._plan
+    full = {"on": True}
+
+    def plan(*args, **kw):
+        if full["on"]:
+            raise OSError(28, "No space left on device")
+        return real_plan(*args, **kw)
+
+    monkeypatch.setattr(apps, "_plan", plan)
+    await _round(yard)
+    await _round(yard)
+    assert "No space left on device" in during[1]
+    full["on"] = False
+    await _round(yard)
+    assert "No space left on device" in during[2]
+    assert yard.tips["heldso"].error == ""
+    assert [call["command"] for call in recorder.calls] == ["up"]
