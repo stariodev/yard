@@ -178,16 +178,7 @@ async def _deploy(yard: Yard, job: Job) -> Record:
     running = listed.get(deploy_container(name))
     if running is not None and running.running:
         job.push(f"== {deploy_container(name)} is running. This deploy follows it.")
-        # After a Yard restart this is the only watch on that build: its limit counts from its start.
-        started = running.started.timestamp() if running.started else None
-        try:
-            await compose.watch(config, name, job.push, started=started, mark=running.labels.get("mark", ""))
-        except compose.TimedOut as exc:
-            labels = {key: value for key, value in running.labels.items() if key != "mark"}
-            return await _record_failure(yard, job, {**labels, "error": exc.message}, exc.message)
-        # The deploy it followed may run an older revision: check again.
-        want(yard, [name])
-        return await _read_record(yard, job)
+        return await _follow(yard, job, running)
     before = status.running_plan(app, listed) or Deployed()
     target = Deployed()
     try:
@@ -224,6 +215,42 @@ async def _record_failure(yard: Yard, job: Job, labels: dict[str, str], error: s
         log.warning("deploy record %s: %s", job.app, failed.message)
         return _memory_record(job, "failed", error)
     return await _read_record(yard, job)
+
+
+async def _follow(yard: Yard, job: Job, running: podman.Container) -> Record:
+    """Follow a running deploy container to its end. After a Yard restart this is the only watch on that build:
+    its limit counts from its start."""
+    name = job.app
+    started = running.started.timestamp() if running.started else None
+    try:
+        await compose.watch(yard.config, name, job.push, started=started, mark=running.labels.get("mark", ""))
+    except compose.TimedOut as exc:
+        labels = {key: value for key, value in running.labels.items() if key != "mark"}
+        return await _record_failure(yard, job, {**labels, "error": exc.message}, exc.message)
+    # The deploy it followed may run an older revision: check again.
+    want(yard, [name])
+    return await _read_record(yard, job)
+
+
+async def follow_running(yard: Yard, name: str, *, cause: str = "check", actor: str = "check") -> None:
+    """The check's path for a deploy container that no task watches: follow it while it runs. It never starts a
+    deploy: a container that ended in the meantime leaves nothing to do."""
+    async with yard.lock(name):
+        listed = podman.parse_ps(await yard.podman.run("ps", "-a", "--format", "json"))
+        running = listed.get(deploy_container(name))
+        if running is None or not running.running:
+            # It ended in the meantime: the next check reads the tip as usual.
+            want(yard, [name])
+            return
+        job = Job(id=secrets.token_hex(4), app=name, cause=cause, actor=actor, started=now())
+        yard.deploys[name] = job
+        job.push(f"== {deploy_container(name)} is running. Yard follows it.")
+        try:
+            record = await _follow(yard, job, running)
+        except Exception as exc:
+            job.push(f"!! {exc}")
+            record = _memory_record(job, "failed", str(exc))
+        job.end(asdict(record))
 
 
 async def _prepare(yard: Yard, app: App, job: Job, before: Deployed, target: Deployed) -> compose.Project:
@@ -455,7 +482,7 @@ async def check(yard: Yard, name: str, *, cause: str = "check", actor: str = "ch
     if running is not None and running.running and not yard.lock(name).locked():
         # A deploy container that no task watches (Yard restarted during it, or during its stop): follow it with
         # the same limit, so a hung one ends instead of blocking deletes until someone deploys by hand.
-        await deploy(yard, name, cause=cause, actor=actor)
+        await follow_running(yard, name, cause=cause, actor=actor)
         return
     tip = yard.tips.setdefault(name, Tip())
     try:

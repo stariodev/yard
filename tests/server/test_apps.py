@@ -1939,3 +1939,46 @@ async def test_a_full_sha_missing_on_the_remote_fails_once(tmp_path: Path, monke
     assert [call["command"] for call in recorder.calls] == ["fail"]
     assert recorder.calls[0]["labels"]["revision"] == missing
     assert "not our ref" in recorder.calls[0]["labels"]["error"]
+
+
+@pytest.mark.parametrize("trigger", ["manual", "push"])
+async def test_the_check_only_follows_a_deploy_that_ends_in_the_window(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, trigger: str
+):
+    """The check saw an unwatched deploy-<name> and called deploy(). When the container ended between the check's
+    ps and the deploy's own, the deploy synced and ran `up` of the tip, which nobody asked for."""
+    yard = make_yard(tmp_path, skip_deploy=False)
+    yard.store.create_app("heldso", "https://origin.cursor.com/org/app", ref="main", trigger=trigger)
+    clone = _clone(yard, "heldso")
+    sha = git.head(clone)
+    _connect(monkeypatch)
+    syncs = []
+
+    async def tip(*args, **kw):
+        return sha
+
+    async def sync(*args, **kw):
+        syncs.append(1)
+        return sha
+
+    monkeypatch.setattr(git, "remote_tip", tip)
+    monkeypatch.setattr(git, "sync", sync)
+    host, recorder = _hosted(yard, monkeypatch)
+    host.record("heldso", {"revision": sha, "kind": "containerfile", "runs": "Containerfile"}, 0, running=True)
+    real_run = host.run
+    reads = []
+
+    async def run(*args, timeout=None):
+        out = await real_run(*args, timeout=timeout)
+        if args[:1] == ("ps",):
+            reads.append(1)
+            if len(reads) == 1:
+                host.finish("heldso", 0)  # the deploy ends right after the check's ps
+        return out
+
+    monkeypatch.setattr(host, "run", run)
+    await apps.check(yard, "heldso")
+    assert recorder.calls == [] and syncs == []
+    assert host.events == [("run", "heldso")]  # only the record above; nothing followed or started
+    # The next check reads the tip as usual.
+    assert "heldso" in yard.wanted
