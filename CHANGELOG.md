@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.15.0
 
 - A repo file that trips a detector with a plain error (a TOML string where a table belongs, a binary `.go` file) fails the deploy like any other plan error. Before, it left no deploy record, so `yard app deploy` showed the previous deploy and each check fetched and tried the same commit again. An `OSError` (a full disk) still leaves no record, so the next check tries that commit again; the server log and the `source <app>` row of `yard status --full` show its cause on each try.
 
