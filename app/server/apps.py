@@ -502,6 +502,13 @@ async def check(yard: Yard, name: str, *, cause: str = "check", actor: str = "ch
         tip.error = exc.message if isinstance(exc, YardError) else str(exc)
         log.warning("%s source: %s", name, tip.error)
         return
+    if (
+        listed is not None
+        and tip.error.startswith(_PREPARE_ERROR)
+        and not _moved(app, status.running_plan(app, listed), tip.revision)
+    ):
+        # The tip is what runs (a push went back): no deploy is due, so the error of the last one is over.
+        tip.error = ""
     if app.trigger != "push":
         return
     if listed is None:

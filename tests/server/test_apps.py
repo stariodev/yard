@@ -2021,3 +2021,29 @@ async def test_a_deploy_error_stays_until_a_round_ends_with_a_result(tmp_path: P
     assert "No space left on device" in during[2]
     assert yard.tips["heldso"].error == ""
     assert [call["command"] for call in recorder.calls] == ["up"]
+
+
+async def test_a_kept_deploy_error_clears_when_the_tip_goes_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """An OSError stops the deploy of tip B; the owner force-pushes back to A, the commit that runs. Nothing is
+    due, no deploy runs, and the kept error stayed for good."""
+    yard, recorder = _deploy_yard(tmp_path, monkeypatch)
+    sha_a = git.head(yard.config.clone("heldso"))
+    assert (await apps.deploy(yard, "heldso")).status == "ok"
+    state: dict[str, str] = {"tip": "b" * 40}
+
+    async def tip(*args, **kw):
+        return state["tip"]
+
+    monkeypatch.setattr(git, "remote_tip", tip)
+    monkeypatch.setattr(git, "sync", tip)
+
+    def plan(*args, **kw):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(apps, "_plan", plan)
+    await _round(yard)
+    assert "No space left on device" in yard.tips["heldso"].error
+    state["tip"] = sha_a
+    await _round(yard)
+    assert yard.tips["heldso"].error == ""
+    assert [call["command"] for call in recorder.calls] == ["up"]
