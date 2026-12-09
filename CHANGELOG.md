@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.16.0
 
 - `GET /health` answers whether Yard itself works: 200 `ok`, or 503 with the reason. The reasons are an app store that does not read, a check worker that stopped, no check round for two check intervals and a minute, and a check that runs past `YARD_DEPLOY_SECONDS` plus a check interval and 10 minutes (none with `YARD_DEPLOY_SECONDS=0`). An app, a forge, DNS, or another host check is never a reason; those stay rows of `yard status --full`. The text names no app, because `/health` needs no token. Before, `/health` answered 200 whenever the HTTP server answered, so a stopped or stuck check worker stayed "healthy". The container healthcheck of Yard now runs every 5 minutes, as Medic sweeps; it ran once an hour.
 - `yard status --full` has a `yard memory` row when Yard runs in a container: the Python process, the file cache in use and idle, the kernel memory of the container, and the number `podman stats` shows (memory.current minus inactive_file). That number keeps the file cache Yard reads again and again and the kernel memory, which grow with uptime; the process line is the one that shows a leak. The row warns when the process passes 200 MB.
