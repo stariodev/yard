@@ -53,21 +53,29 @@ async def sync(clone: Path, url: str, ref: str, token: str = "") -> str:
         await git("init", cwd=clone)
         await git("remote", "add", "origin", url, cwd=clone)
     await git("remote", "set-url", "origin", url, cwd=clone)
-    # The ref names a branch, a tag, or a full commit sha. --end-of-options (git 2.24; the Yard image ships
-    # Debian trixie's 2.47) keeps a stored ref such as --upload-pack=... from reading as an option.
-    await git("fetch", "--depth", "1", "--end-of-options", "origin", ref, cwd=clone, token=token)
+    # Fetch what remote_tip resolves, by its full name: a branch named like a tag is the branch here too, and a
+    # branch or a tag is fetched by name, as 0.14.0 did; only a full sha is fetched by sha. --end-of-options
+    # (git 2.24; the Yard image ships Debian trixie's 2.47) keeps a stored ref such as --upload-pack=... from
+    # reading as an option.
+    name, _sha = await resolve(clone, url, ref, token)
+    if not name:
+        raise YardError(502, "git", f"{ref} is not a branch or a tag on the remote")
+    await git("fetch", "--depth", "1", "--end-of-options", "origin", name, cwd=clone, token=token)
     await git("reset", "--hard", "FETCH_HEAD", cwd=clone)
     await git("clean", "-ffdx", cwd=clone)
     return await git("rev-parse", "HEAD", cwd=clone)
 
 
 async def remote_tip(clone: Path | None, url: str, ref: str, token: str = "") -> str:
-    """The remote commit for a ref: a branch, else a tag (peeled to its commit). A full sha is its own tip.
+    """The remote commit for a ref, empty when the ref is on the remote as neither a branch nor a tag."""
+    return (await resolve(clone, url, ref, token))[1]
 
-    Empty when the ref is on the remote as neither.
-    """
+
+async def resolve(clone: Path | None, url: str, ref: str, token: str = "") -> tuple[str, str]:
+    """(full name to fetch, commit) for a ref: a branch wins, else a tag (peeled to its commit). A full sha is
+    itself both. ("", "") when the remote has neither."""
     if _FULL_SHA.fullmatch(ref):
-        return ref
+        return ref, ref
     cwd = clone if clone is not None and (clone / ".git").exists() else None
     branch, tag, peeled = f"refs/heads/{ref}", f"refs/tags/{ref}", f"refs/tags/{ref}^{{}}"
     text = await git("ls-remote", "--end-of-options", url, branch, tag, peeled, cwd=cwd, token=token)
@@ -75,7 +83,11 @@ async def remote_tip(clone: Path | None, url: str, ref: str, token: str = "") ->
     for line in text.splitlines():
         sha, _, name = line.partition("\t")
         found[name.strip()] = sha.strip()
-    return found.get(branch) or found.get(peeled) or found.get(tag) or ""
+    if found.get(branch):
+        return branch, found[branch]
+    if found.get(tag):
+        return tag, found.get(peeled) or found[tag]
+    return "", ""
 
 
 _FULL_SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")

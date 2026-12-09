@@ -178,3 +178,19 @@ async def test_remote_tip_resolves_a_branch_a_tag_and_a_full_sha(tmp_path):
     _git(work, "tag", "-f", "v1", second)
     _git(work, "push", "-f", str(remote), "v1")
     assert await git.remote_tip(None, str(remote), "v1") == second
+
+
+async def test_a_branch_and_a_tag_of_one_name_sync_the_branch(tmp_path):
+    """remote_tip picked the branch, but `git fetch origin same` took the tag: each check saw a move and deployed
+    the tag's commit again. sync now fetches the full name that remote_tip resolved."""
+    remote, first, second = _tagged(tmp_path)
+    work = tmp_path / "work-remote"
+    _git(work, "branch", "same", second)
+    _git(work, "tag", "same", first)
+    _git(work, "push", str(remote), "refs/heads/same:refs/heads/same", "refs/tags/same:refs/tags/same")
+    assert await git.remote_tip(None, str(remote), "same") == second
+    assert await git.sync(tmp_path / "a", str(remote), "same") == second
+    # A tag alone still syncs, lightweight or annotated, and so does a full sha.
+    assert await git.sync(tmp_path / "b", str(remote), "v1") == first
+    assert await git.sync(tmp_path / "c", str(remote), "v2") == first
+    assert await git.sync(tmp_path / "d", str(remote), first) == first
