@@ -1919,3 +1919,23 @@ async def test_an_oserror_in_the_plan_is_retried_and_shown(
         assert "Is a directory" in yard.tips["heldso"].error
         assert any("Is a directory" in record.getMessage() for record in caplog.records)
     assert recorder.calls == []
+
+
+async def test_a_full_sha_missing_on_the_remote_fails_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A sha ref is its own tip, so the sync failure left no tried revision: a new fail record on every check."""
+    yard = make_yard(tmp_path, skip_deploy=False)
+    missing = "f" * 40
+    yard.store.create_app("heldso", "https://origin.cursor.com/org/app", ref=missing, trigger="push")
+    _clone(yard, "heldso")
+    _connect(monkeypatch)
+
+    async def sync(*args, **kw):
+        raise YardError(502, "git", "fatal: remote error: upload-pack: not our ref " + missing)
+
+    monkeypatch.setattr(git, "sync", sync)
+    _host, recorder = _hosted(yard, monkeypatch)
+    for _ in range(3):
+        await _round(yard)
+    assert [call["command"] for call in recorder.calls] == ["fail"]
+    assert recorder.calls[0]["labels"]["revision"] == missing
+    assert "not our ref" in recorder.calls[0]["labels"]["error"]

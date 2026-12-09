@@ -74,7 +74,7 @@ async def remote_tip(clone: Path | None, url: str, ref: str, token: str = "") ->
 async def resolve(clone: Path | None, url: str, ref: str, token: str = "") -> tuple[str, str]:
     """(full name to fetch, commit) for a ref: a branch wins, else a tag (peeled to its commit). A full sha is
     itself both. ("", "") when the remote has neither."""
-    if _FULL_SHA.fullmatch(ref):
+    if FULL_SHA.fullmatch(ref):
         return ref, ref
     cwd = clone if clone is not None and (clone / ".git").exists() else None
     branch, tag, peeled = f"refs/heads/{ref}", f"refs/tags/{ref}", f"refs/tags/{ref}^{{}}"
@@ -90,7 +90,7 @@ async def resolve(clone: Path | None, url: str, ref: str, token: str = "") -> tu
     return "", ""
 
 
-_FULL_SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+FULL_SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 
 def head(clone: Path) -> str:

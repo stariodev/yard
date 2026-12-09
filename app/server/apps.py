@@ -234,6 +234,10 @@ async def _prepare(yard: Yard, app: App, job: Job, before: Deployed, target: Dep
         job.push(f"== sync {app.repo} {app.ref}")
         forge = yard.forge(app.repo)
         forge.require_connected()
+        if git.FULL_SHA.fullmatch(app.ref):
+            # A sha ref is its own tip, so it is the tried revision even when the remote lacks it: a failed
+            # sync then fails once, not on every check.
+            target.revision = app.ref
         target.revision = await git.sync(
             config.clone(app.name), clone_url(app.repo), app.ref, await forge.token(app.repo)
         )
