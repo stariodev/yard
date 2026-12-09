@@ -8,6 +8,7 @@ import stat
 import time
 from dataclasses import dataclass
 from datetime import timedelta
+from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
@@ -57,6 +58,8 @@ async def run(yard: Yard) -> list[Check]:
         checks.append(_check("container logs", _container_logs(listed, inspected)))
         checks.append(_check("yard events", _yard_events(config)))
         checks += _healthchecks(yard, inspected)
+        if (memory := _memory()) is not None:
+            checks.append(_check("yard memory", memory))
         # The first app that names a host owns it. A laptop run has no host network: no proxy rows.
         hosts: dict[str, str] = {}
         for app in yard.store.list_apps():
@@ -83,6 +86,44 @@ async def run(yard: Yard) -> list[Check]:
             )
         )
     return checks
+
+
+# Podman writes this file in each container; Yard's cgroup files below are its own only in a container.
+_CONTAINERENV = Path("/run/.containerenv")
+_CGROUP = Path("/sys/fs/cgroup")
+_PROC_STATUS = Path("/proc/self/status")
+# Yard's Python process runs near 50 MB. Past this, the process itself holds the memory: a leak to chase.
+_PROCESS_WARN = 200_000_000
+
+
+def _memory() -> tuple[bool, str] | tuple[bool, str, bool] | None:
+    """What Yard's container memory is made of. None outside a container.
+
+    `podman stats` shows memory.current minus inactive_file. That keeps the file cache Yard reads again and
+    again (git packs, the podman and git binaries, journal files) and the kernel's own memory, which grow
+    with uptime and which the kernel takes back under pressure. The process line is the Python heap.
+    """
+    if not _CONTAINERENV.exists():
+        return None
+    try:
+        fields = dict(line.split() for line in (_CGROUP / "memory.stat").read_text().splitlines() if line.strip())
+        current = int((_CGROUP / "memory.current").read_text())
+        rss = next(
+            int(line.split()[1]) * 1024 for line in _PROC_STATUS.read_text().splitlines() if line.startswith("VmRSS:")
+        )
+    except (OSError, ValueError, StopIteration) as exc:
+        return True, f"unknown: {exc}", True
+    active, inactive = int(fields.get("active_file", 0)), int(fields.get("inactive_file", 0))
+    kernel = int(fields.get("kernel", 0)) or sum(
+        int(fields.get(key, 0)) for key in ("kernel_stack", "pagetables", "percpu", "slab", "sock")
+    )
+    detail = (
+        f"process {format_bytes(rss)} · file cache {format_bytes(active)} in use, {format_bytes(inactive)} idle"
+        f" · kernel {format_bytes(kernel)}; podman stats shows {format_bytes(max(0, current - inactive))}"
+    )
+    if rss > _PROCESS_WARN:
+        return True, f"{detail}; the process grew past {format_bytes(_PROCESS_WARN)}", True
+    return True, detail
 
 
 async def _forge_rows(yard: Yard) -> list[Check]:

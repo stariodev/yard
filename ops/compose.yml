@@ -36,7 +36,8 @@ services:
     # Podman runs the first check at start and drops start_interval. Thus the first check waits itself:
     # curl tries once a second until Yard answers, for 60 s at most. A deploy waits as long as Yard boots.
     # One failed check marks Yard unhealthy, so a Yard that never answers fails the deploy after 60 s.
-    # The checks after the deploy only feed the status, so one an hour is enough.
+    # The checks after the deploy feed the status and Medic. /health answers 503 when Yard itself stops
+    # working (the app store, the check worker), never for another app, so every 5 minutes, as Medic sweeps.
     # Podman splits each argument at spaces, so no argument has a space.
     healthcheck:
       test:
@@ -58,7 +59,7 @@ services:
         - --max-time
         - "5"
         - http://127.0.0.1:8000/health
-      interval: 1h
+      interval: 5m
       timeout: 75s
       retries: 1
 

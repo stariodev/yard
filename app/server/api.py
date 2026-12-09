@@ -121,10 +121,6 @@ def _actor(c: Context) -> str:
     return str(c.state.get("actor") or "")
 
 
-async def health(_c: Context, w: Writer) -> None:
-    w.empty(200)
-
-
 async def _hook_body(c: Context, w: Writer) -> bytes | None:
     """One megabyte tops. Oversize gets a 413 and no processing."""
     raw = await c.req.body()
@@ -883,6 +879,23 @@ class AppsPage:
 
 
 @dataclass(frozen=True, slots=True)
+class HealthPage:
+    """GET /health: whether Yard itself works. No token; the container healthcheck and Medic read it."""
+
+    yard: Yard
+
+    def register(self, app: StarioApp) -> None:
+        app.add(HEALTH, self.health)
+
+    async def health(self, _c: Context, w: Writer) -> None:
+        found = apps.problems(self.yard)
+        if found:
+            w.text("; ".join(found), status=503)
+            return
+        w.text("ok")
+
+
+@dataclass(frozen=True, slots=True)
 class AccessPage:
     """Access routes."""
 
@@ -918,7 +931,7 @@ def register(app: StarioApp, yard: Yard) -> None:
     # YardError is the API's failure shape on every route. Uncaught exceptions
     # fall through to the framework's own 500.
     app.use("/", catch_errors(YardError, respond=_error_body))
-    app.add(HEALTH, health)
+    HealthPage(yard).register(app)
     origin = next(forge for forge in yard.forges.values() if isinstance(forge, Origin))
     github = next(forge for forge in yard.forges.values() if isinstance(forge, GitHub))
     HooksPage(yard, origin, github).register(app)

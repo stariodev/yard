@@ -17,7 +17,7 @@ from app.server.detect import STAMP
 from app.server.forges import Forge, GitHub
 from app.server.podman import Podman
 from app.server.store import Deployed
-from app.server.yard import Yard
+from app.server.yard import Tip, Yard
 from app.shared import YardError
 from tests.server.conftest import FakeCaddy, make_yard
 
@@ -2047,3 +2047,70 @@ async def test_a_kept_deploy_error_clears_when_the_tip_goes_back(tmp_path: Path,
     await _round(yard)
     assert yard.tips["heldso"].error == ""
     assert [call["command"] for call in recorder.calls] == ["up"]
+
+
+async def _worker_task(yard) -> asyncio.Task:
+    gate = asyncio.Event()
+    task = asyncio.get_running_loop().create_task(gate.wait(), name="checks")
+    yard.tasks.append(task)
+    return task
+
+
+async def test_health_is_the_check_worker_and_never_an_app(tmp_path: Path):
+    """A failed app, a source error, or a missing healthcheck does not count; only Yard's own worker does."""
+    yard = make_yard(tmp_path, boot=True, check_seconds=300.0, deploy_seconds=1800.0)
+    yard.store.create_app("heldso", "https://origin.cursor.com/org/app")
+    yard.tips["heldso"] = Tip(error="git: repository not found")
+    assert apps.problems(yard) == ["the check worker stopped"]
+
+    worker = await _worker_task(yard)
+    yard.round_at = time.monotonic()
+    assert apps.problems(yard) == []
+
+    yard.round_at = time.monotonic() - 661
+    assert apps.problems(yard) == ["no check round for 661 s"]
+
+    yard.round_at = time.monotonic()
+    yard.check_since["heldso"] = time.monotonic() - 2701
+    assert apps.problems(yard) == ["1 check running past 2700 s"]
+
+    worker.cancel()
+    await asyncio.gather(worker, return_exceptions=True)
+    assert apps.problems(yard) == ["the check worker stopped"]
+
+
+async def test_health_lets_a_check_run_forever_with_no_deploy_limit(tmp_path: Path):
+    yard = make_yard(tmp_path, boot=True, deploy_seconds=0.0)
+    worker = await _worker_task(yard)
+    yard.round_at = time.monotonic()
+    yard.check_since["heldso"] = time.monotonic() - 10 * 24 * 3600
+    assert apps.problems(yard) == []
+    worker.cancel()
+
+
+async def test_the_worker_keeps_its_pulse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Each round moves round_at; a check is in check_since only while it runs."""
+    yard = make_yard(tmp_path, check_seconds=0.01)
+    yard.store.create_app("heldso", "https://origin.cursor.com/org/app")
+    gate = asyncio.Event()
+    seen: list[dict[str, float]] = []
+
+    async def fake_check(_yard, name, *, cause="check", actor="check"):
+        seen.append(dict(yard.check_since))
+        await gate.wait()
+
+    monkeypatch.setattr(apps, "check", fake_check)
+    worker = asyncio.ensure_future(apps.loop(yard))
+    for _ in range(50):
+        await asyncio.sleep(0.005)
+        if seen:
+            break
+    first = yard.round_at
+    assert first and list(seen[0]) == ["heldso"]
+    gate.set()
+    for _ in range(50):
+        await asyncio.sleep(0.005)
+        if yard.round_at > first and not yard.check_since:
+            break
+    worker.cancel()
+    assert yard.round_at > first
