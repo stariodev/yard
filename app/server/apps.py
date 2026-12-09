@@ -447,19 +447,57 @@ def want(yard: Yard, names: list[str], cause: str = "check", actor: str = "check
 
 async def loop(yard: Yard) -> None:
     """The check worker."""
-    due = time.monotonic() + yard.config.check_seconds
+    yard.round_at = time.monotonic()
+    due = yard.round_at + yard.config.check_seconds
     while await yard.pause(max(0.0, due - time.monotonic()), yard.wake):
         yard.wake.clear()
         try:
             if time.monotonic() >= due:
-                due = time.monotonic() + yard.config.check_seconds
+                yard.round_at = time.monotonic()
+                due = yard.round_at + yard.config.check_seconds
                 for app in yard.store.list_apps():
                     yard.wanted.setdefault(app.name, ("check", "check"))
             for name in [name for name in yard.wanted if name not in yard.checking]:
                 cause, actor = yard.wanted.pop(name)
+                yard.check_since[name] = time.monotonic()
                 yard.checking[name] = yard.spawn(_check_one(yard, name, cause, actor))
         except Exception as exc:
             log.warning("check: %s", exc)
+
+
+# A check reads the source, then may sync and deploy: the deploy limit plus this margin bounds it.
+_CHECK_MARGIN = 600.0
+
+
+def problems(yard: Yard) -> list[str]:
+    """Why Yard itself does not work; empty when it works. GET /health answers 503 with these.
+
+    Only Yard's own state counts: the app store and the check worker. A broken app, a forge, DNS, or a
+    host check is a row of `yard status --full`, never a reason to restart Yard. The text is public, so it
+    names no app.
+    """
+    found = []
+    try:
+        yard.store.list_apps()
+    except Exception as exc:
+        log.warning("health: the app store: %s", exc)
+        found.append("the app store is not readable")
+    if not yard.config.boot:
+        return found
+    worker = next((task for task in yard.tasks if task.get_name() == "checks"), None)
+    if worker is None or worker.done():
+        return [*found, "the check worker stopped"]
+    clock = time.monotonic()
+    # A round starts every check_seconds; two missed rounds and a minute is no longer a slow round.
+    if yard.round_at and clock - yard.round_at > 2 * yard.config.check_seconds + 60:
+        found.append(f"no check round for {int(clock - yard.round_at)} s")
+    # YARD_DEPLOY_SECONDS=0 lets a deploy, and so its check, run forever.
+    if yard.config.deploy_seconds > 0:
+        limit = yard.config.deploy_seconds + yard.config.check_seconds + _CHECK_MARGIN
+        stuck = sum(1 for since in yard.check_since.values() if clock - since > limit)
+        if stuck:
+            found.append(f"{stuck} check{'s' if stuck > 1 else ''} running past {int(limit)} s")
+    return found
 
 
 async def _check_one(yard: Yard, name: str, cause: str, actor: str) -> None:
@@ -469,6 +507,7 @@ async def _check_one(yard: Yard, name: str, cause: str, actor: str) -> None:
         log.warning("%s check: %s", name, exc)
     finally:
         yard.checking.pop(name, None)
+        yard.check_since.pop(name, None)
         if name in yard.wanted:
             yard.wake.set()
 

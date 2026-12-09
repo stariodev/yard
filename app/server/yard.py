@@ -84,6 +84,10 @@ class Yard:
         # The apps the check worker should check, with the cause and actor of the request.
         self.wanted: dict[str, tuple[str, str]] = {}
         self.checking: dict[str, asyncio.Task] = {}
+        # The check worker's pulse for GET /health, in monotonic seconds: when the worker last started a
+        # timer round (0 before it runs), and when each running check started.
+        self.round_at = 0.0
+        self.check_since: dict[str, float] = {}
         # The forges whose installations a webhook asked for, and the refresh that runs for each.
         self.installs_wanted: set[str] = set()
         self.installing: dict[str, asyncio.Task] = {}

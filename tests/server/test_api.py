@@ -17,6 +17,21 @@ async def test_health(yard):
     client, _token, _root = yard
     res = await client.get("/health")
     assert res.status_code == 200
+    assert res.text == "ok"
+
+
+async def test_health_is_503_when_the_app_store_does_not_read(yard, monkeypatch):
+    """The reason is public: it names the part of Yard, not the error or an app."""
+    client, _token, root = yard
+    from app.server.store import Store
+
+    def broken(_self):
+        raise OSError(f"{root}/apps: permission denied")
+
+    monkeypatch.setattr(Store, "list_apps", broken)
+    res = await client.get("/health")
+    assert res.status_code == 503
+    assert res.text == "the app store is not readable"
 
 
 async def test_apps_need_a_token(yard):

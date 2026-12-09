@@ -519,3 +519,53 @@ def test_doctor_flags_a_missing_journal(tmp_path: Path):
     found = _run(yard)
     assert found["journal"]["ok"] is False
     assert "no journal" in found["journal"]["detail"]
+
+
+def _cgroup(tmp_path: Path, rss_kb: int, *, kernel: bool = True) -> None:
+    (tmp_path / "containerenv").write_text("")
+    cgroup = tmp_path / "cgroup"
+    cgroup.mkdir()
+    stat = "anon 52000000\nfile 90000000\nactive_file 60000000\ninactive_file 30000000\n"
+    stat += "kernel 12000000\n" if kernel else "kernel_stack 1000000\nslab 9000000\nsock 2000000\n"
+    (cgroup / "memory.stat").write_text(stat)
+    (cgroup / "memory.current").write_text("160000000\n")
+    (tmp_path / "status").write_text(f"Name:\tpython\nVmHWM:\t 60000 kB\nVmRSS:\t {rss_kb} kB\n")
+
+
+def _memory_paths(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(doctor, "_CONTAINERENV", tmp_path / "containerenv")
+    monkeypatch.setattr(doctor, "_CGROUP", tmp_path / "cgroup")
+    monkeypatch.setattr(doctor, "_PROC_STATUS", tmp_path / "status")
+
+
+def test_memory_splits_the_podman_number(tmp_path: Path, monkeypatch):
+    """podman stats counts memory.current minus inactive_file: the process, the file cache in use, the kernel."""
+    _memory_paths(monkeypatch, tmp_path)
+    _cgroup(tmp_path, 48000)
+    assert doctor._memory() == (
+        True,
+        "process 49.15MB · file cache 60MB in use, 30MB idle · kernel 12MB; podman stats shows 130MB",
+    )
+
+
+def test_memory_adds_the_kernel_parts_on_an_older_kernel(tmp_path: Path, monkeypatch):
+    _memory_paths(monkeypatch, tmp_path)
+    _cgroup(tmp_path, 48000, kernel=False)
+    ok, detail, *_ = doctor._memory() or (False, "")
+    assert ok and "kernel 12MB" in detail
+
+
+def test_memory_warns_when_the_process_itself_grows(tmp_path: Path, monkeypatch):
+    _memory_paths(monkeypatch, tmp_path)
+    _cgroup(tmp_path, 300000)
+    assert doctor._memory() == (
+        True,
+        "process 307.2MB · file cache 60MB in use, 30MB idle · kernel 12MB; podman stats shows 130MB;"
+        " the process grew past 200MB",
+        True,
+    )
+
+
+def test_memory_has_no_row_outside_a_container(tmp_path: Path, monkeypatch):
+    _memory_paths(monkeypatch, tmp_path)
+    assert doctor._memory() is None
