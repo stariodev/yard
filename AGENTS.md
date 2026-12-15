@@ -88,8 +88,8 @@ The package uses `uv_build` with `module-name = ["app"]`. `package = false` in `
 - Do each piece of work that changes this repo in a pull request. One pull request holds one intent.
 - Open the pull request with your first push.
 - Before each push, run `just check` and fix every failure.
-- Merge only when the task tells you to merge. Then run `gh pr merge --squash --delete-branch`. Yard deploys each merge to `main`.
-- When the task does not tell you to merge, keep the pull request open.
+- When `just check` passes, merge: run `gh pr merge --squash --delete-branch`. This repo is ours, so a merge needs no separate approval. Yard deploys each merge to `main`.
+- After the deploy, check the live result and add it to **Proof**.
 - When you drop the work, write the reason in the body and close the pull request.
 - Do not push to `main` directly.
 
